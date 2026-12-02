@@ -1,0 +1,7 @@
+* text=auto
+*.sh text eol=lf
+gradlew text eol=lf
+*.jar binary
+*.bin binary
+*.gz binary
+android/app/src/main/assets/**/*.json -text whitespace=cr-at-eol
