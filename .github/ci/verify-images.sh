@@ -180,5 +180,5 @@ if [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch || "${GITHUB_EVENT_NAME:-}" 
   printf '%s\n' "$CALORIE_RELEASE" > release/REVISION
   docker save "calorie-backend:$CALORIE_RELEASE" "calorie-keycloak:$CALORIE_RELEASE" \
     | gzip -1 > release/images.tar.gz
-  (cd release && sha256sum REVISION images.tar.gz "$catalog" infra/deploy/* infra/deploy/.env.example infra/keycloak-native/* infra/local/* > SHA256SUMS)
+  (cd release && find . -type f ! -path './SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
 fi
