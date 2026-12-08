@@ -1,5 +1,7 @@
 package pl.roseru.kalorie.session
 
+import android.util.Log
+import net.openid.appauth.AuthorizationException
 import java.net.URI
 
 internal fun localRegistrationMailHint(issuer: URI): String? {
@@ -12,4 +14,11 @@ internal fun localRegistrationMailHint(issuer: URI): String? {
         else -> return null
     }
     return "Sprawdź Mailpit na komputerze: http://127.0.0.1:$port"
+}
+
+internal fun logNativeAuthFailure(step: NativeAuthStep, error: Exception) {
+    val frame = error.stackTrace.firstOrNull { it.className.startsWith("pl.roseru.kalorie.") }
+    val origin = frame?.let { " at ${it.fileName}:${it.lineNumber}" }.orEmpty()
+    val protocol = (error as? AuthorizationException)?.let { " type=${it.type} code=${it.code}" }.orEmpty()
+    Log.w("NativeAuth", "$step ${error.javaClass.simpleName}$protocol$origin")
 }

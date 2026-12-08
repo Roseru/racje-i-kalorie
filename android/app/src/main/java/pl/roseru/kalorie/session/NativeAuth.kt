@@ -24,6 +24,9 @@ enum class NativeAuthStep {
     LOGIN, EMAIL, EMAIL_CODE, REGISTER, TOTP
 }
 
+internal val NativeAuthStep.submitsPassword: Boolean
+    get() = this == NativeAuthStep.LOGIN || this == NativeAuthStep.REGISTER
+
 data class NativeAuthPrompt(
     val step: NativeAuthStep,
     val message: String? = null,
@@ -103,7 +106,7 @@ internal class NativeAuthFlow(
         val bytes = Buffer().use { buffer -> form.build().writeTo(buffer); buffer.readByteArray() }
         try {
             challenge = null
-            val result = exchange(current.action, bytes)
+            val result = exchange(current.action, bytes, passwordSubmission = step.submitsPassword)
             if (result !is Result.Prompt) return result
             val prompt = result.value
             if (requestedEmail != null) {
@@ -136,7 +139,11 @@ internal class NativeAuthFlow(
         return Uri.parse(uri.toString())
     }
 
-    private suspend fun exchange(start: URI, initialData: ByteArray? = null): Result {
+    private suspend fun exchange(
+        start: URI,
+        initialData: ByteArray? = null,
+        passwordSubmission: Boolean = false,
+    ): Result {
         val permit = network.captureAllowed()
         return withContext(Dispatchers.IO + NetworkOperationCancellation(currentCoroutineContext().job)) {
             var uri = start
@@ -152,6 +159,7 @@ internal class NativeAuthFlow(
                         .joinToString("; ") { "${it.name}=${it.value}" }
                     if (cookieHeader.isNotEmpty()) connection.setRequestProperty("Cookie", cookieHeader)
                     data?.let { body ->
+                        if (passwordSubmission) connection.readTimeout = 60_000
                         connection.requestMethod = "POST"
                         connection.doOutput = true
                         connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
