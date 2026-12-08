@@ -23,7 +23,14 @@ enum class NativeAuthStep {
     LOGIN, EMAIL, EMAIL_CODE, REGISTER, TOTP
 }
 
-data class NativeAuthPrompt(val step: NativeAuthStep, val message: String? = null)
+data class NativeAuthPrompt(
+    val step: NativeAuthStep,
+    val message: String? = null,
+    val registrationEmail: String? = null,
+    val codeDelivery: Int = 0,
+)
+
+internal val nativeRegistrationUsername = Regex("[A-Za-z0-9][A-Za-z0-9._-]{2,31}")
 
 internal class NativeAuthFlow(
     private val request: AuthorizationRequest,
@@ -35,6 +42,8 @@ internal class NativeAuthFlow(
     private val issuerUri = requireHttps(issuer)
     private val cookies = mutableListOf<Cookie>()
     private var challenge: Challenge? = null
+    private var registrationEmail: String? = null
+    private var codeDelivery = 0
 
     private class Challenge(val step: NativeAuthStep, val action: URI, val email: String?)
 
@@ -58,6 +67,7 @@ internal class NativeAuthFlow(
         val current = checkNotNull(challenge)
         require(current.step == step)
         val form = FormBody.Builder()
+        var requestedEmail: String? = null
         fun field(name: String, limit: Int) {
             form.add(name, values.getValue(name).also { require(it.length in 1..limit) })
         }
@@ -66,12 +76,21 @@ internal class NativeAuthFlow(
                 field("username", 254)
                 field("password", 1024)
             }
-            NativeAuthStep.EMAIL -> field("email", 254)
-            NativeAuthStep.EMAIL_CODE -> if (values.containsKey("email")) field("email", 254) else field("code", 8)
+            NativeAuthStep.EMAIL -> requestedEmail = values.getValue("email").also {
+                require(it.length in 1..254)
+                form.add("email", it)
+            }
+            NativeAuthStep.EMAIL_CODE -> if (values.isEmpty()) {
+                requestedEmail = checkNotNull(registrationEmail)
+                form.add("email", requestedEmail)
+            } else {
+                field("code", 8)
+            }
             NativeAuthStep.REGISTER -> {
                 form.add("email", checkNotNull(current.email))
-                field("firstName", 255)
-                field("lastName", 255)
+                val username = values.getValue("username")
+                require(nativeRegistrationUsername.matches(username))
+                form.add("username", username)
                 field("password", 1024)
                 field("password-confirm", 1024)
             }
@@ -80,7 +99,14 @@ internal class NativeAuthFlow(
         val bytes = Buffer().use { buffer -> form.build().writeTo(buffer); buffer.readByteArray() }
         try {
             challenge = null
-            return exchange(current.action, bytes)
+            val result = exchange(current.action, bytes)
+            if (result !is Result.Prompt) return result
+            val prompt = result.value
+            if (requestedEmail != null) {
+                registrationEmail = requestedEmail
+                if (prompt.step == NativeAuthStep.EMAIL_CODE && prompt.message == null) codeDelivery++
+            }
+            return Result.Prompt(prompt.copy(registrationEmail = registrationEmail, codeDelivery = codeDelivery))
         } finally {
             bytes.fill(0)
         }
@@ -186,10 +212,12 @@ internal class NativeAuthFlow(
         "mail_wait" -> "Odczekaj minutę, zanim poprosisz o nowy kod."
         "email_invalid" -> "Podaj prawidłowy adres e-mail."
         "already_registered" -> "Dla tego adresu istnieje już konto. Wróć do logowania."
+        "username_invalid" -> "Wybierz nazwę użytkownika w podanym formacie."
+        "username_taken" -> "Ta nazwa użytkownika jest zajęta. Wybierz inną."
+        "password_invalid" -> "Użyj co najmniej 12 znaków i hasła innego niż nazwa użytkownika."
         else -> when (step) {
-            NativeAuthStep.LOGIN -> "Sprawdź e-mail i hasło lub spróbuj ponownie później."
+            NativeAuthStep.LOGIN -> "Sprawdź nazwę użytkownika lub e-mail oraz hasło."
             NativeAuthStep.TOTP -> "Sprawdź kod z aplikacji uwierzytelniającej."
-            NativeAuthStep.REGISTER -> "Sprawdź imię i nazwisko. Wybierz hasło z co najmniej 12 znakami."
             else -> "Sprawdź wpisane dane i spróbuj ponownie."
         }
     }
