@@ -53,6 +53,11 @@ class ConflictTicket internal constructor(internal val lease: OwnerLease, intern
         evidence.code !in setOf("revision_conflict", "entity_deleted", "entity_id_reserved") &&
         evidence.originalAction == "upsert" && !localDeleted && serverState != ConflictServerState.DELETED &&
         localPayload != evidence.originalPayload
+    val canRetryDependency get() = evidence.entityType == "meal" && evidence.status == "rejected" &&
+        evidence.code == "dependency_missing" && evidence.originalAction == "upsert" &&
+        !localDeleted && serverState != ConflictServerState.DELETED && localPayload == evidence.originalPayload &&
+        source.entity.revision.takeIf { it > 0 } == source.operation.baseRevision &&
+        (serverRevision == null || serverRevision == source.operation.baseRevision)
     override fun toString() = "ConflictTicket(redacted)"
 }
 
@@ -144,7 +149,8 @@ class SyncConflictStore(private val db: CalorieDatabase, private val schema: Syn
     /** The entire decision is one transaction, including replacement identity and queue changes. */
     suspend fun choose(ticket: ConflictTicket, choice: ConflictChoice): String? = withContext(Dispatchers.IO) {
         val retryCorrected = choice == ConflictChoice.LOCAL && ticket.canRetryCorrected
-        check(ticket.canChoose || retryCorrected)
+        val retryDependency = choice == ConflictChoice.LOCAL && ticket.canRetryDependency
+        check(ticket.canChoose || retryCorrected || retryDependency)
         val source = ticket.source; val lease = ticket.lease
         val restore = choice == ConflictChoice.LOCAL && ticket.restoresAsCopy
         val target = if (restore) UUID.randomUUID().toString() else source.entity.id
@@ -158,9 +164,14 @@ class SyncConflictStore(private val db: CalorieDatabase, private val schema: Syn
         }
         // A rejection did not apply the old mutation. With no observed current version, retain
         // its original base (including null for create) instead of inventing an acknowledgement.
-        val base = if (restore) null else if (retryCorrected) ticket.serverRevision ?: source.operation.baseRevision else ticket.serverRevision
+        val base = when {
+            restore -> null
+            retryDependency -> source.operation.baseRevision
+            retryCorrected -> ticket.serverRevision ?: source.operation.baseRevision
+            else -> ticket.serverRevision
+        }
         val send = localWins && !(deleted && ticket.serverState == ConflictServerState.DELETED)
-        if (send && !restore && !retryCorrected) checkNotNull(base)
+        if (send && !restore && !retryCorrected && !retryDependency) checkNotNull(base)
         val operationId = if (send) UUID.randomUUID().toString() else null
         val wire = operationId?.let { id -> when (source.operation.entityType) {
             "meal" -> MealWire.operation(id, target, ticket.evidence.epoch, base, payload.takeUnless { deleted }, schema)
@@ -182,7 +193,7 @@ class SyncConflictStore(private val db: CalorieDatabase, private val schema: Syn
                 db.snapshotDao().pages(source.gate.run.id) != source.pages || db.conflictDao().decision(source.operation.operationId) != null)
                 throw ConflictChangedException()
             val revision = base ?: source.entity.revision
-            when (val entity = source.entity) {
+            if (!retryDependency) when (val entity = source.entity) {
                 is MealPushEntitySource -> {
                     val old = entity.meal.meal
                     if (restore) db.dao().updateMeal(old.copy(deleted = true, localRevision = Math.addExact(old.localRevision, 1)))

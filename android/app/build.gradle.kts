@@ -1,8 +1,30 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+}
+
+val localSettings = Properties().apply {
+    val settingsFile = rootProject.file("local.properties")
+    if (settingsFile.isFile) settingsFile.inputStream().use { load(it) }
+}
+fun publicSetting(name: String): String =
+    providers.gradleProperty(name).orNull ?: localSettings.getProperty(name, "")
+
+// Only this one public certificate can be added to a local debug build.
+val developmentCa = rootProject.file("dev-ca.pem")
+val localTlsResources = layout.buildDirectory.dir("generated/local-tls/res")
+val copyDevelopmentCa = tasks.register<Sync>("copyDevelopmentCa") {
+    from(developmentCa) { into("raw"); rename { "development_ca.pem" } }
+    into(localTlsResources)
+    doFirst {
+        require(developmentCa.readText().trim().matches(
+            Regex("-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\\s]+-----END CERTIFICATE-----")
+        )) { "dev-ca.pem must contain one public PEM certificate." }
+    }
 }
 
 android {
@@ -15,12 +37,20 @@ android {
         versionCode = 59
         versionName = "0.9.0"
         // Public deployment configuration only. No credentials or client secret in the APK.
-        val issuer = providers.gradleProperty("CALORIE_OIDC_ISSUER").orElse("").get()
+        val issuer = publicSetting("CALORIE_OIDC_ISSUER")
         require(issuer.none { it == '\n' || it == '\r' || it == '"' || it == '\\' })
         resValue("string", "oidc_issuer", issuer)
-        val apiBase = providers.gradleProperty("CALORIE_API_BASE_URL").orElse("").get()
+        val apiBase = publicSetting("CALORIE_API_BASE_URL")
         require(apiBase.none { it == '\n' || it == '\r' || it == '"' || it == '\\' })
         resValue("string", "api_base_url", apiBase)
+    }
+    if (developmentCa.isFile) {
+        sourceSets.getByName("debug") {
+            manifest.srcFile("src/localTls/AndroidManifest.xml")
+            res.srcDir("src/localTls/res")
+            res.srcDir(localTlsResources)
+        }
+        tasks.matching { it.name == "preDebugBuild" }.configureEach { dependsOn(copyDevelopmentCa) }
     }
     buildFeatures { compose = true }
     compileOptions {

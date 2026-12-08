@@ -13,7 +13,11 @@ from calorie_app.integrations.provider.energy import (
     validate_aggregates,
 )
 from calorie_app.integrations.provider.protocol import ProviderOutcome
-from calorie_app.modules.ai.configuration import OPENAI_MODEL, OPENAI_REST_PROFILE_VERSION
+from calorie_app.modules.ai.configuration import (
+    OPENAI_MODEL,
+    OPENAI_PHOTO_MODELS,
+    OPENAI_REST_PROFILE_VERSION,
+)
 from calorie_app.modules.ai.image_preparation import MAX_IMAGE_BYTES
 from calorie_app.modules.ai.prompts import (
     INPUT_TOKEN_LIMIT,
@@ -29,7 +33,7 @@ MAX_RESPONSE_BYTES = 64 * 1024
 REQUEST_TIMEOUT_SECONDS = 30
 
 
-def build_request(image: bytes) -> dict:
+def build_request(image: bytes, model: str = OPENAI_MODEL) -> dict:
     image_url = "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")
     return _request(
         "food_photo",
@@ -38,6 +42,7 @@ def build_request(image: bytes) -> dict:
             {"type": "image_url", "image_url": {"url": image_url, "detail": "high"}},
         ],
         provider_schema(),
+        model,
     )
 
 
@@ -47,12 +52,13 @@ def build_energy_request(aggregates: dict) -> dict:
         SYSTEM_PROMPT,
         json.dumps(validate_aggregates(aggregates), allow_nan=False),
         Explanation.model_json_schema(),
+        OPENAI_MODEL,
     )
 
 
-def _request(name: str, prompt: str, content: str | list, schema: dict) -> dict:
+def _request(name: str, prompt: str, content: str | list, schema: dict, model: str) -> dict:
     return {
-        "model": OPENAI_MODEL,
+        "model": model,
         "store": False,
         "service_tier": "default",
         "max_completion_tokens": OUTPUT_TOKEN_LIMIT,
@@ -72,10 +78,12 @@ def _request(name: str, prompt: str, content: str | list, schema: dict) -> dict:
     }
 
 
-def parse_response(raw: bytes, *, purpose: str = "food_photo") -> ProviderOutcome:
+def parse_response(
+    raw: bytes, *, purpose: str = "food_photo", model: str = OPENAI_MODEL
+) -> ProviderOutcome:
     try:
         value = parse_bounded_json(raw, max_bytes=MAX_RESPONSE_BYTES)
-        if value.get("model") != OPENAI_MODEL or value.get("object") != "chat.completion":
+        if value.get("model") != model or value.get("object") != "chat.completion":
             raise ProviderResultError("provider_result_invalid")
         choices = value.get("choices")
         if choices == []:
@@ -118,7 +126,7 @@ def parse_response(raw: bytes, *, purpose: str = "food_photo") -> ProviderOutcom
             output_tokens=output_tokens,
             thoughts_tokens=0,
             total_tokens=total_tokens,
-            model_version=OPENAI_MODEL,
+            model_version=model,
         )
     except ProviderResultError as error:
         return ProviderOutcome(error.code)
@@ -131,10 +139,12 @@ def rest_call(
 ) -> ProviderOutcome:
     key = config.get("api_key")
     purpose = config.get("purpose", "food_photo")
+    model = config.get("model")
     if (
         config.get("environment") not in {"development", "production"}
         or config.get("live_authorized") is not True
-        or config.get("model") != OPENAI_MODEL
+        or not isinstance(model, str)
+        or model not in (OPENAI_PHOTO_MODELS if purpose == "food_photo" else {OPENAI_MODEL})
         or config.get("rest_profile_version") != OPENAI_REST_PROFILE_VERSION
         or not isinstance(key, str)
         or re.fullmatch(r"[!-~]{1,4096}", key) is None
@@ -151,7 +161,7 @@ def rest_call(
             and len(payload) <= MAX_IMAGE_BYTES
             and payload.startswith(b"\xff\xd8")
         ):
-            request = build_request(b"")
+            request = build_request(b"", model)
             # High detail allows up to 2,500 image patches at 1.2 tokens per patch.
             image_tokens = 3000
         else:
@@ -159,12 +169,14 @@ def rest_call(
     except (ValueError, TypeError):
         return ProviderOutcome("provider_unavailable", sent=False)
     # Bound fixed text and aggregate data conservatively by UTF-8 bytes plus framing.
-    if image_tokens + len(json.dumps(request).encode("utf-8")) + 256 > INPUT_TOKEN_LIMIT:
+    fixed_json = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
+    fixed_bytes = len(fixed_json.encode("utf-8"))
+    if image_tokens + fixed_bytes + 256 > INPUT_TOKEN_LIMIT:
         return ProviderOutcome("provider_input_too_large", sent=False)
     if call_kind == "countTokens":
         return ProviderOutcome("ok", token_count=INPUT_TOKEN_LIMIT, sent=False)
     if purpose == "food_photo":
-        request = build_request(payload)
+        request = build_request(payload, model)
     try:
         with (
             httpx.Client(
@@ -199,7 +211,7 @@ def rest_call(
                 if len(raw) + len(chunk) > MAX_RESPONSE_BYTES:
                     return ProviderOutcome("provider_response_size")
                 raw.extend(chunk)
-            return parse_response(bytes(raw), purpose=purpose)
+            return parse_response(bytes(raw), purpose=purpose, model=model)
     except (httpx.ConnectError, httpx.ConnectTimeout):
         return ProviderOutcome("provider_unavailable", sent=False)
     except (httpx.HTTPError, OSError):

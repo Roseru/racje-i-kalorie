@@ -1,0 +1,15 @@
+{$PUBLIC_HOST} {
+	@api path /api/v1/* /health/live /health/ready
+	handle @api {
+		reverse_proxy api:8000
+	}
+
+	@identity path /realms/* /resources/* /admin /admin/*
+	handle @identity {
+		reverse_proxy keycloak:8080
+	}
+
+	handle {
+		respond 404
+	}
+}

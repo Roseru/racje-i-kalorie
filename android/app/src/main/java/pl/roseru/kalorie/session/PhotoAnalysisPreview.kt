@@ -21,11 +21,13 @@ class PhotoAnalysisPreview private constructor(val revision:Long,val state:Strin
     override fun toString()="PhotoAnalysisPreview(redacted)"
     internal companion object {
         /** Projection must run outside SessionController's Room/mutex guard. */
-        fun from(read:PhotoAnalysisRead):PhotoAnalysisPreview {
+        fun from(read:PhotoAnalysisRead):PhotoAnalysisPreview = from(read,read.decision)
+
+        fun from(read:PhotoAnalysisRead,decision:String):PhotoAnalysisPreview {
             val proposal=read.proposal
             val items=proposal?.items?.map { item->PhotoItemPreview(item.name,item.portion.amount.toPlainString(),
                 item.portion.unit.wire,nutrition(NutritionV1.calculate(listOf(item.portion))),item.uncertainty,immutable(item.notes)) }?:emptyList()
-            return PhotoAnalysisPreview(read.revision,read.state,read.decision,read.profile.provider,read.profile.model,
+            return PhotoAnalysisPreview(read.revision,read.state,decision,read.profile.provider,read.profile.model,
                 immutable(items),proposal?.let {nutrition(it.totals)},immutable(proposal?.notes?:emptyList()),read.errorCode)
         }
         private fun nutrition(totals:ExactTotals):PhotoNutritionPreview {

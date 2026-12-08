@@ -1,6 +1,7 @@
 """Operator-only local catalog commands; never exposed as HTTP writes."""
 
 import argparse
+import gzip
 import json
 from pathlib import Path
 from uuid import UUID
@@ -20,8 +21,15 @@ from calorie_app.modules.catalog.validation import (
 
 
 def read_input(path: Path) -> dict:
-    with path.open("rb") as stream:
-        raw = stream.read(MAX_UNCOMPRESSED_BYTES + 1)
+    if path.name.endswith((".gz", ".gz.bin")):
+        try:
+            with gzip.open(path, "rb") as stream:
+                raw = stream.read(MAX_UNCOMPRESSED_BYTES + 1)
+        except (gzip.BadGzipFile, EOFError):
+            raise CatalogValidationError("invalid_gzip") from None
+    else:
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_UNCOMPRESSED_BYTES + 1)
     value = parse_json(raw)
     validate_package(value)
     return value

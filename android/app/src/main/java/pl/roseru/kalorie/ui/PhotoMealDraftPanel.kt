@@ -53,15 +53,15 @@ import java.time.LocalDate
             Text("Po zatwierdzeniu brakujące produkty zapiszemy jako Twoje prywatne szkice z oznaczeniem szacunku AI. Publikację zatwierdzasz osobno.")
             if(!session.photoCanEditProposal)Text("Szkic zachowano do odczytu. Sprawdź stan analizy przed dalszą edycją.")
             val totals=draft.nutrition
-            Text("${if(totals.energy.missingCount>0) "Znana suma" else "Razem"}: ${draftNutrient(totals.energy,"kcal")}",
+            val count=draft.items.size
+            Text("Energia · ${photoNutrient(totals.energy,"kcal",count)}",
                 style=MaterialTheme.typography.titleMedium,modifier=Modifier.testTag("photo-meal-draft-total"))
-            Text("B: ${draftNutrient(totals.protein,"g")} · T: ${draftNutrient(totals.fat,"g")} · W: ${draftNutrient(totals.carbs,"g")}")
-            if(listOf(totals.energy,totals.protein,totals.fat,totals.carbs).any {it.missingCount>0})Text("Niepełna suma obejmuje tylko znane wartości. Puste pole oznacza brak danych.")
+            Text("B: ${photoNutrient(totals.protein,"g",count)} · T: ${photoNutrient(totals.fat,"g",count)} · W: ${photoNutrient(totals.carbs,"g",count)}")
             draft.items.forEach {item->
                 HorizontalDivider()
                 Column(Modifier.testTag("photo-meal-draft-item-${item.id}"),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     Text(item.input.name,style=MaterialTheme.typography.titleSmall,maxLines=3,overflow=TextOverflow.Ellipsis)
-                    Text("${item.input.amount} ${item.input.unit} · ${if(item.energy.missingCount>0) "brak danych kcal" else draftNutrient(item.energy,"kcal")}")
+                    Text("${item.input.amount} ${item.input.unit} · ${photoNutrient(item.energy,"kcal",1)}")
                     Text(if(item.manuallyAdded) "Składnik dodany ręcznie" else "Szacunek AI z Twoimi poprawkami",style=MaterialTheme.typography.bodySmall)
                     val linked=item.input.product!=null
                     if(linked || item.suggestedProduct!=null) {
@@ -162,4 +162,3 @@ import java.time.LocalDate
     OutlinedTextField(value=value,onValueChange=changed,label={Text(label)},singleLine=true,
         keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.fillMaxWidth().testTag("photo-draft-input-$tag"))
 }
-private fun draftNutrient(value:PhotoNutrientPreview,unit:String)="${value.display} $unit"+if(value.missingCount>0)" (niepełne)" else ""

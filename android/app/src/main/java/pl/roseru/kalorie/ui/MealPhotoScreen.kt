@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import pl.roseru.kalorie.photo.MealPhotoViewModel
+import pl.roseru.kalorie.photo.PhotoAnalysisHistoryEntry
 import pl.roseru.kalorie.photo.PhotoPreviewDiagnostics
 import pl.roseru.kalorie.photo.PhotoPreviewDiagnostics.Phase
 import java.time.LocalDate
@@ -31,6 +32,8 @@ import pl.roseru.kalorie.core.PhotoCapabilitiesState
 import pl.roseru.kalorie.community.CandidatePreview
 import pl.roseru.kalorie.community.CommunityCandidate
 import pl.roseru.kalorie.session.PhotoUploadConsent
+import pl.roseru.kalorie.session.PhotoAnalysisPreview
+import kotlinx.coroutines.CancellationException
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -41,13 +44,18 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
     onReadAnalysis:()->Unit={},onRestoreAnalysis:()->Unit={},onStopAnalysis:()->Unit={},onClearAnalysis:()->Unit={},
     onCancelAnalysis:(String,Long)->Unit={_,_->},onRetryCancellation:(String)->Unit={},onReleaseCancelled:(String)->Unit={},
     draftActions:pl.roseru.kalorie.session.PhotoDraftActions=pl.roseru.kalorie.session.PhotoDraftActions(),
-    lookupCandidate:(suspend (CommunityCandidate)->CandidatePreview)?=null) {
+    lookupCandidate:(suspend (CommunityCandidate)->CandidatePreview)?=null,
+    onArchiveAnalysis:(String)->Unit={}) {
     val drafts by model.drafts.collectAsStateWithLifecycle()
+    val history by model.analysisHistory.collectAsStateWithLifecycle()
+    val historyByPhoto=remember(history) {history.groupBy {it.sourcePhotoId}}
     val busy by model.busy.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
     val selectionPending by model.selectionPending.collectAsStateWithLifecycle()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var removal by remember { mutableStateOf<String?>(null) }
+    var archiveApproval by remember(session.binding?.lease) { mutableStateOf<String?>(null) }
+    var selectedHistory by remember(session.binding?.lease) { mutableStateOf<PhotoAnalysisHistoryEntry?>(null) }
     val caps=(session.photoCapabilities as? PhotoCapabilitiesState.Ready)?.read?.takeIf { isPhotoProviderEnabled(it.provider) }
     var approval by remember(model,session.binding?.lease,caps?.provider,caps?.model,caps?.noticeVersion) { mutableStateOf<String?>(null) }
     var acknowledged by remember(approval) { mutableStateOf(false) }
@@ -59,7 +67,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
     DisposableEffect(lifecycle,model,session.binding?.lease) {
         val clearThisOwner=onClearAnalysis;val restoreThisOwner=onRestoreAnalysis
         val observer=LifecycleEventObserver { _,event ->
-            if(event==Lifecycle.Event.ON_STOP){approval=null;acknowledged=false;clearThisOwner()}
+            if(event==Lifecycle.Event.ON_STOP){approval=null;acknowledged=false;archiveApproval=null;selectedHistory=null;clearThisOwner()}
             if(event==Lifecycle.Event.ON_START && restoreEligible.value) restoreThisOwner()
         }
         lifecycle.lifecycle.addObserver(observer)
@@ -110,11 +118,15 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
             TextButton(onClick=onManual, modifier=Modifier.testTag("photo-manual")) { Text("Dodaj posiłek ręcznie") }
         }
         item { PhotoCapabilitiesPanel(session, onReadCapabilities) }
-        item { PhotoUploadPanel(session,onRetryUpload,onDiscardUpload,onReadAnalysis,onStopAnalysis) }
+        item { PhotoUploadPanel(session,onRetryUpload,onDiscardUpload,onReadAnalysis,onStopAnalysis) {archiveApproval=it} }
         item { PhotoCancellationPanel(session,onCancelAnalysis,onRetryCancellation,onReleaseCancelled) }
-        item { PhotoMealDraftPanel(session,date,draftActions,lookupCandidate) }
         if (session.photoMealDraft == null && session.photoAnalysis?.let { isPhotoProviderEnabled(it.provider) } == true) {
-            item { PhotoAnalysisPanel(session.photoAnalysis, onManual = onManual) }
+            item {
+                PhotoAnalysisPanel(session.photoAnalysis, onManual = onManual,
+                    editAction = { PhotoMealDraftPanel(session,date,draftActions,lookupCandidate) })
+            }
+        } else {
+            item { PhotoMealDraftPanel(session,date,draftActions,lookupCandidate) }
         }
         item { Text("Zapisane zdjęcia · ${drafts.size}", style=MaterialTheme.typography.titleMedium, modifier=Modifier.testTag("photo-count")) }
         if (drafts.isEmpty()) item { Text("Nie ma jeszcze zapisanych zdjęć.", Modifier.testTag("photo-empty")) }
@@ -128,7 +140,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
                         TextButton(onClick={removal=row.id}, enabled=!busy) { Text("Usuń") }
                     }
                     OutlinedButton(onClick={approval=row.id},enabled=canCreate,
-                        modifier=Modifier.fillMaxWidth().testTag("photo-analyze-${row.id}")) { Text("Analizuj to zdjęcie") }
+                        modifier=Modifier.fillMaxWidth().testTag("photo-analyze-${row.id}")) {
+                        Text(if(historyByPhoto[row.id].isNullOrEmpty()) "Analizuj to zdjęcie" else "Analizuj to zdjęcie ponownie")
+                    }
+                    historyByPhoto[row.id].orEmpty().forEach { old ->
+                        TextButton(onClick={selectedHistory=old}) {Text("Wynik z ${archiveTime(old.archivedAt)}")}
+                    }
                     if(selected==row.id) {
                         val current=preview
                         SideEffect {
@@ -151,6 +168,39 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
                 }
             }
         }
+        val sourceIds=drafts.map {it.id}.toSet()
+        val historyWithoutPhoto=history.filter {it.sourcePhotoId !in sourceIds}
+        if(historyWithoutPhoto.isNotEmpty()) item {
+            Text("Historia analiz usuniętych zdjęć",style=MaterialTheme.typography.titleMedium)
+        }
+        items(historyWithoutPhoto,key={it.operationId}) { old ->
+            TextButton(onClick={selectedHistory=old}) {Text("Wynik z ${archiveTime(old.archivedAt)}")}
+        }
+    }
+    archiveApproval?.takeIf { id -> session.photoCancellation?.let {it.operationId==id && it.canArchive}==true }?.let { id ->
+        AlertDialog(onDismissRequest={archiveApproval=null},title={Text("Zamknąć zakończone zlecenie?")},
+            text={Text("Wynik pozostanie w historii zdjęcia. Potem możesz rozpocząć nową analizę i osobno wyrazić zgodę.")},
+            confirmButton={TextButton(onClick={archiveApproval=null;onArchiveAnalysis(id)},
+                modifier=Modifier.testTag("photo-analysis-archive-confirm")) {Text("Zapisz w historii")}},
+            dismissButton={TextButton(onClick={archiveApproval=null}) {Text("Wróć")}})
+    }
+    selectedHistory?.let { old ->
+        val loaded by produceState<Result<PhotoAnalysisPreview>?>(null,model,old.operationId) {
+            value=null
+            value=try {Result.success(model.archivedAnalysis(old.operationId))}
+                catch(error:CancellationException){throw error}
+                catch(error:Exception){Result.failure(error)}
+        }
+        AlertDialog(onDismissRequest={selectedHistory=null},title={Text("Wynik z ${archiveTime(old.archivedAt)}")},
+            text={Column(Modifier.heightIn(max=450.dp).verticalScroll(rememberScrollState())) {
+                val result=loaded
+                when {
+                    result==null -> CircularProgressIndicator()
+                    result.isFailure -> Text("Nie udało się odczytać zapisanego wyniku.")
+                    else -> PhotoAnalysisPanel(result.getOrThrow(),archived=true)
+                }
+            }},
+            confirmButton={TextButton(onClick={selectedHistory=null}) {Text("Zamknij")}})
     }
     approval?.let { id ->
         if(caps!=null && drafts.any { it.id==id }) AlertDialog(onDismissRequest={approval=null},
@@ -177,3 +227,5 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
         confirmButton={TextButton(onClick={removal=null;if(selected==id) selected=null;model.delete(id)},enabled=!busy,modifier=Modifier.testTag("photo-confirm-delete")) { Text("Usuń") }},
         dismissButton={TextButton(onClick={removal=null}) { Text("Wróć") }}) }
 }
+
+private fun archiveTime(value:String)=value.take(16).replace('T',' ')+" UTC"

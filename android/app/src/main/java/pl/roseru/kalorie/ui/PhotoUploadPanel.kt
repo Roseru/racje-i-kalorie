@@ -9,7 +9,7 @@ import androidx.compose.ui.unit.dp
 import pl.roseru.kalorie.session.SessionView
 
 @Composable fun PhotoUploadPanel(session:SessionView,onRetry:()->Unit,onDiscard:()->Unit,
-    onRead:()->Unit={},onStop:()->Unit={}) {
+    onRead:()->Unit={},onStop:()->Unit={},onArchive:(String)->Unit={}) {
     if(session.photoUpload==null && !session.photoUploadBusy && session.photoUploadMessage==null) return
     Card(Modifier.fillMaxWidth().testTag("photo-upload-panel")) {
         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -31,6 +31,12 @@ import pl.roseru.kalorie.session.SessionView
                     enabled=!session.photoUploadBusy && !session.busy && !session.pendingLogin && !session.requiresRecovery &&
                         !session.otherServerOperationBusy && !session.photoCapabilitiesBusy,
                     modifier=Modifier.fillMaxWidth().testTag("photo-analysis-read")){Text("Sprawdź wynik")}
+                if(!row.blocked && session.photoCancellation?.let {it.operationId==row.operationId && it.canArchive}==true)
+                    OutlinedButton(onClick={onArchive(row.operationId)},enabled=!session.photoUploadBusy && !session.busy &&
+                        !session.pendingLogin && !session.requiresRecovery && !session.otherServerOperationBusy &&
+                        !session.photoCapabilitiesBusy,modifier=Modifier.fillMaxWidth().testTag("photo-analysis-archive")) {
+                        Text("Zamknij zakończone zlecenie")
+                    }
                 if(!row.acknowledged && !row.blocked) OutlinedButton(onClick=onRetry,
                     enabled=!session.photoUploadBusy && !session.busy && !session.pendingLogin && !session.requiresRecovery,
                     modifier=Modifier.fillMaxWidth().testTag("photo-upload-retry")){Text("Ponów zlecenie")}
