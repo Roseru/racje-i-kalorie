@@ -69,6 +69,13 @@ done
 "${compose[@]}" config --quiet
 "${compose[@]}" up -d --wait --wait-timeout 180 postgres
 "${compose[@]}" run --rm --no-deps migrate
+if [[ "${GITHUB_ACTIONS:-false}" == true ]]; then
+  database_address="$("${compose[@]}" port postgres 5432)"
+  [[ "$database_address" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+  TEST_DATABASE_URL="postgresql+psycopg://calorie_app_migrator:$APP_MIGRATOR_PASSWORD@$database_address/calorie_app" \
+    backend/.venv/bin/python -m pytest -q backend/tests/integration/test_nemesis_activation.py \
+      infra/integration/tests/test_ledger_receiver.py
+fi
 for attempt in 1 2; do
   expected_created=true
   if [[ "$attempt" == 2 ]]; then
@@ -166,7 +173,10 @@ if [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch || "${GITHUB_EVENT_NAME:-}" 
   cp "$catalog" "release/$catalog"
   cp infra/deploy/{compose.yaml,compose.restore.yaml,Caddyfile,deploy.sh,state.sh,backup.sh,restore.sh,preflight.py,probe_candidate.py,monitor.py,offsite.sh,restic_receipt.py,.env.example} release/infra/deploy/
   cp infra/keycloak-native/migrate_username.py release/infra/keycloak-native/
-  cp infra/local/{init-db.sh,provision_ai_worker.py,provision_deletion_operator.py} release/infra/local/
+  cp infra/local/{init-db.sh,provision_ai_worker.py,provision_deletion_operator.py,provision-deletion-operator.sql,provision_deletion_exporter.py,provision-deletion-exporter.sql,configure_deletion_ledger.py} release/infra/local/
+  mkdir -p release/infra/integration/ledger
+  cp infra/integration/ledger_receiver.py release/infra/integration/
+  cp infra/integration/ledger/{Dockerfile,Dockerfile.dockerignore,README.md} release/infra/integration/ledger/
   printf '%s\n' "$CALORIE_RELEASE" > release/REVISION
   docker save "calorie-backend:$CALORIE_RELEASE" "calorie-keycloak:$CALORIE_RELEASE" \
     | gzip -1 > release/images.tar.gz
