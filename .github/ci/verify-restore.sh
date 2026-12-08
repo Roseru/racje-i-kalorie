@@ -18,8 +18,20 @@ cp "$work/jwks.json" "$work/source-jwks.json"
 for volume in catalog photo; do
   "${compose[@]}" exec -T --user 0:0 api bash -c 'printf "%s" "$1" > "/app/var/$1/.release-restore-probe"' bash "$volume"
 done
+CALORIE_GATEWAY_DIR="$source_gateway" close_gateway
+verify_closed_gateway "${compose[@]}"
 "${compose[@]}" stop api keycloak proxy
 backup="$(snapshot_state "$CALORIE_RELEASE" "$work/backups")"
+
+# Stage a different candidate state, then reuse the sealed predecessor for rollback.
+for database in calorie_app keycloak; do
+  sql_value "$database" "UPDATE public.release_restore_probe SET marker='$database-candidate';" "${compose[@]}"
+  [[ "$(sql_value "$database" 'SELECT marker FROM public.release_restore_probe' "${compose[@]}")" == "$database-candidate" ]]
+done
+for volume in catalog photo; do
+  "${compose[@]}" run --rm --no-deps -T --user 0:0 --entrypoint bash api \
+    -c 'printf "candidate" > "/app/var/$1/.release-restore-probe"' bash "$volume"
+done
 
 restore_data() (
   compose=("${restored[@]}")
@@ -68,7 +80,9 @@ done
 
 "${restored[@]}" up -d --wait --wait-timeout 180 api keycloak proxy
 https_client "$restore_project" "$("${restored[@]}" ps -q proxy)"
-verify_https "${restored[@]}"
+verify_closed_gateway "${restored[@]}"
+CALORIE_GATEWAY_DIR="$restore_gateway" open_gateway
+verify_https
 [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' -X POST "$origin/api/v1/me/bootstrap")" == 401 ]]
 python3 - "$work/source-jwks.json" "$work/jwks.json" <<'PY'
 import json
@@ -78,4 +92,4 @@ from pathlib import Path
 source, restored = (json.loads(Path(path).read_text()) for path in sys.argv[1:])
 assert {key["kid"] for key in source["keys"]} == {key["kid"] for key in restored["keys"]}
 PY
-echo "Restore verified: both databases, catalog and photo files, new sync epoch, closed AI, HTTPS and original signing keys."
+echo "Candidate rollback verified: both predecessor databases, catalog and photo files, new sync epoch, closed AI, HTTPS and original signing keys."

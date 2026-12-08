@@ -12,7 +12,8 @@ export APP_WORKER_PASSWORD=ci-worker
 export KEYCLOAK_DB_PASSWORD=ci-keycloak
 export KC_BOOTSTRAP_ADMIN_USERNAME=ci-admin
 export KC_BOOTSTRAP_ADMIN_PASSWORD=ci-keycloak-admin
-export CALORIE_SMTP_HOST=localhost
+export CALORIE_SMTP_HOST=mailpit
+export CALORIE_SMTP_PORT=1025
 export CALORIE_SMTP_FROM=ci@example.invalid
 export CALORIE_SMTP_AUTH=false
 export CALORIE_SMTP_STARTTLS=false
@@ -25,12 +26,15 @@ work="$(mktemp -d "${CALORIE_SMOKE_WORK_ROOT:-/tmp}/calorie.XXXXXXXX")"
 run_token="$(basename "$work" | tr '[:upper:]' '[:lower:]' | tr -cd '[:alnum:]')"
 source_project="calorie-rehearsal-release-$run_token"
 restore_project="calorie-rehearsal-restore-$run_token"
+source_gateway="$work/source-gateway"
+restore_gateway="$work/restore-gateway"
+mkdir "$source_gateway" "$restore_gateway"
 export CALORIE_SMOKE_CADDYFILE="$work/Caddyfile"
 sed '1a\	tls internal' infra/deploy/Caddyfile > "$CALORIE_SMOKE_CADDYFILE"
 chmod 644 "$CALORIE_SMOKE_CADDYFILE"
-compose=(docker compose --env-file /dev/null --project-name "$source_project"
+compose=(env "CALORIE_GATEWAY_DIR=$source_gateway" docker compose --env-file /dev/null --project-name "$source_project"
   -f infra/deploy/compose.yaml -f .github/ci/smoke-compose.yaml)
-restored=(docker compose --env-file /dev/null --project-name "$restore_project"
+restored=(env "CALORIE_GATEWAY_DIR=$restore_gateway" docker compose --env-file /dev/null --project-name "$restore_project"
   -f infra/deploy/compose.yaml -f .github/ci/smoke-compose.yaml)
 
 cleanup() {
@@ -63,7 +67,7 @@ for service in backend keycloak; do
 done
 
 "${compose[@]}" config --quiet
-"${compose[@]}" up -d --wait --wait-timeout 120 postgres
+"${compose[@]}" up -d --wait --wait-timeout 180 postgres
 "${compose[@]}" run --rm --no-deps migrate
 for attempt in 1 2; do
   expected_created=true
@@ -95,17 +99,34 @@ https_client() {
     --connect-to "$PUBLIC_HOST:443:$address:$port" --connect-timeout 5 --max-time 10)
 }
 
-verify_https() {
+verify_closed_gateway() {
   "$@" cp proxy:/data/caddy/pki/authorities/local/root.crt "$work/ca.crt"
   "${http[@]}" --fail --retry 5 --retry-connrefused "$origin/health/live"
   "${http[@]}" --fail "$origin/health/ready"
+  [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' "$origin/api/v1/privacy")" == 503 ]]
+  [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' "$origin/realms/kalorie/.well-known/openid-configuration")" == 503 ]]
+}
+
+verify_https() {
+  "${http[@]}" --fail -o /dev/null "$origin/api/v1/privacy"
+  "${http[@]}" --fail -o /dev/null "$origin/api/v1/account-deletion"
   "${http[@]}" --fail "$origin/realms/kalorie/.well-known/openid-configuration" > "$work/discovery.json"
   "${http[@]}" --fail "$origin/realms/kalorie/protocol/openid-connect/certs" > "$work/jwks.json"
 }
 
 origin="https://$PUBLIC_HOST"
 https_client "$source_project" "$("${compose[@]}" ps -q proxy)"
-verify_https "${compose[@]}"
+verify_closed_gateway "${compose[@]}"
+source infra/deploy/state.sh
+if "${compose[@]}" run --rm --no-deps -T \
+  -e KEYCLOAK_MIGRATION_ADMIN_PASSWORD=not-a-valid-ci-password realm-migrate; then
+  echo "The realm migration unexpectedly accepted invalid credentials." >&2
+  exit 1
+fi
+verify_closed_gateway "${compose[@]}"
+migrate_realm
+CALORIE_GATEWAY_DIR="$source_gateway" open_gateway
+verify_https
 python3 - "$work" "$origin" <<'PY'
 import json
 import sys
@@ -122,20 +143,32 @@ assert any(key["kty"] == "RSA" and key.get("alg") == "RS256" for key in keys)
 PY
 [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' -X POST "$origin/api/v1/me/bootstrap")" == 401 ]]
 
-source infra/deploy/state.sh
+if [[ "${CALORIE_SMOKE_NATIVE_AUTH:-false}" == true ]]; then
+  # The issuer has no custom port. Expose Caddy on 443 on the ephemeral runner.
+  [[ "${CALORIE_SMOKE_PORT:-39443}" == 443 ]]
+  "${compose[@]}" up -d --wait --wait-timeout 60 mailpit
+  curl --fail --silent --show-error --retry 5 --retry-connrefused \
+    -o /dev/null http://127.0.0.1:39480/api/v1/messages
+  python3 -u infra/keycloak-native/check_native_auth.py \
+    --issuer "$origin/realms/kalorie" --local-route --ca-file "$work/ca.crt" \
+    --mailpit http://127.0.0.1:39480
+fi
+
 source .github/ci/verify-restore.sh
 
 if [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch || "${GITHUB_EVENT_NAME:-}" == push ]]; then
   [[ "$CALORIE_PLATFORM" == linux/arm64 ]]
   mkdir -p release/infra/local
+  mkdir release/infra/keycloak-native
   mkdir release/infra/deploy
   catalog=android/app/src/main/assets/catalog/mre2026/base-pl.1.json.gz.bin
   mkdir -p "release/$(dirname "$catalog")"
   cp "$catalog" "release/$catalog"
-  cp infra/deploy/{compose.yaml,compose.restore.yaml,Caddyfile,deploy.sh,state.sh,backup.sh,restore.sh,preflight.py,offsite.sh,restic_receipt.py,.env.example} release/infra/deploy/
+  cp infra/deploy/{compose.yaml,compose.restore.yaml,Caddyfile,deploy.sh,state.sh,backup.sh,restore.sh,preflight.py,probe_candidate.py,monitor.py,offsite.sh,restic_receipt.py,.env.example} release/infra/deploy/
+  cp infra/keycloak-native/migrate_username.py release/infra/keycloak-native/
   cp infra/local/{init-db.sh,provision_ai_worker.py,provision_deletion_operator.py} release/infra/local/
   printf '%s\n' "$CALORIE_RELEASE" > release/REVISION
   docker save "calorie-backend:$CALORIE_RELEASE" "calorie-keycloak:$CALORIE_RELEASE" \
     | gzip -1 > release/images.tar.gz
-  (cd release && sha256sum REVISION images.tar.gz "$catalog" infra/deploy/* infra/deploy/.env.example infra/local/* > SHA256SUMS)
+  (cd release && sha256sum REVISION images.tar.gz "$catalog" infra/deploy/* infra/deploy/.env.example infra/keycloak-native/* infra/local/* > SHA256SUMS)
 fi

@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from urllib.error import URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 WORKFLOW = ".github/workflows/verify-release.yml"
@@ -126,14 +126,33 @@ def promote(args, bundle):
         'bash infra/deploy/deploy.sh "$HOME/calorie/state/runtime.env" '
         f"{shlex.quote(args.public_host)} {args.sha}"
     )
-    subprocess.run([*ssh, install], check=True)
+    try:
+        subprocess.run([*ssh, install], check=True)
+        verify_public_host(args.public_host)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        # A transport error can follow successful activation. Close only this
+        # release so late failure cannot disable a concurrent promotion.
+        close = (
+            'set -eu; state="$HOME/calorie/state"; '
+            'exec 9>"$state/deploy.lock"; flock -w 15 9; '
+            'if [ -f "$state/current-release-directory" ] && '
+            f'[ "$(cat "$state/current-release-directory")" = {shlex.quote(release)} ]; '
+            'then rm -f -- "$state/gateway/ready"; fi'
+        )
+        try:
+            subprocess.run([*ssh, close], check=True)
+        except (OSError, subprocess.CalledProcessError) as close_error:
+            raise ValueError("Public verification failed and the release gate could not be confirmed closed.") from close_error
+        raise
 
-    origin = f"https://{args.public_host}"
+
+def verify_public_host(public_host):
+    origin = f"https://{public_host}"
     paths = ("/health/live", "/health/ready", "/realms/kalorie/.well-known/openid-configuration")
     for path in paths:
         with urlopen(origin + path, timeout=20) as response:
-            if urlsplit(response.geturl()).netloc != args.public_host:
-                raise ValueError("Publiczny test HTTPS został przekierowany na inny host.")
+            if response.geturl() != origin + path:
+                raise ValueError("Publiczny test HTTPS został przekierowany.")
             data = json.load(response)
             expected = (
                 data.get("issuer") == origin + "/realms/kalorie"

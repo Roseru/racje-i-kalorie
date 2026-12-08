@@ -37,6 +37,7 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+      start_period: 60s
 
   migrate:
     <<: *backend
@@ -119,6 +120,17 @@ services:
       start_period: 30s
       retries: 24
 
+  realm-migrate:
+    <<: *backend
+    profiles: [maintenance]
+    command: ["python", "/maintenance/migrate_username.py", "--private-keycloak"]
+    environment:
+      KEYCLOAK_MIGRATION_ADMIN_USERNAME: ${KEYCLOAK_MIGRATION_ADMIN_USERNAME:-${KC_BOOTSTRAP_ADMIN_USERNAME}}
+      KEYCLOAK_MIGRATION_ADMIN_PASSWORD: ${KEYCLOAK_MIGRATION_ADMIN_PASSWORD:-${KC_BOOTSTRAP_ADMIN_PASSWORD}}
+    networks: [data]
+    volumes:
+      - ../keycloak-native/migrate_username.py:/maintenance/migrate_username.py:ro
+
   proxy:
     image: caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
     platform: ${CALORIE_PLATFORM:-linux/arm64}
@@ -133,6 +145,7 @@ services:
         aliases: ["${PUBLIC_HOST}"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CALORIE_GATEWAY_DIR:-./}:/run/calorie-gateway:ro
       - caddy_data:/data
       - caddy_config:/config
 

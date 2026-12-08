@@ -10,7 +10,28 @@ configure_state() {
   [[ "$PUBLIC_HOST" =~ ^([a-z0-9][a-z0-9-]*\.)+[a-z][a-z0-9-]+$ && ${#PUBLIC_HOST} -le 253 ]]
   [[ "$project" == calorie-public || "$project" =~ ^calorie-rehearsal-[a-z0-9-]+$ ]]
   state="$(dirname "$runtime_env")"
+  export CALORIE_GATEWAY_DIR="$state/gateway"
   compose=(docker compose --env-file "$runtime_env" --project-name "$project" -f infra/deploy/compose.yaml)
+}
+
+close_gateway() {
+  mkdir -p "$CALORIE_GATEWAY_DIR"
+  rm -f -- "$CALORIE_GATEWAY_DIR/ready"
+}
+
+open_gateway() {
+  printf '%s\n' "$CALORIE_RELEASE" > "$CALORIE_GATEWAY_DIR/ready.pending"
+  mv -T -- "$CALORIE_GATEWAY_DIR/ready.pending" "$CALORIE_GATEWAY_DIR/ready"
+}
+
+migrate_realm() {
+  "${compose[@]}" run --rm --no-deps -T realm-migrate
+  "${compose[@]}" run --rm --no-deps -T realm-migrate \
+    python /maintenance/migrate_username.py --private-keycloak --apply
+  local plan
+  plan="$("${compose[@]}" run --rm --no-deps -T realm-migrate)"
+  printf '%s\n' "$plan"
+  [[ "$plan" == *'Realm already supports separate usernames, email login, optional names and both Android callbacks.'* ]]
 }
 
 use_bundle() {
@@ -139,13 +160,14 @@ restore_snapshot() {
     fi
   done
   if [[ "$project" == calorie-public ]]; then
+    close_gateway
     {
       cat "$source/REVISION" "$source/PUBLIC_HOST" "$source/BACKUP_AT" "$source/LEDGER_COVERAGE"
       sha256sum "$source/SHA256SUMS"
     } > "$state/recovery-pending"
   fi
   local restore_compose=("${compose[@]}" -f infra/deploy/compose.restore.yaml)
-  "${restore_compose[@]}" up -d --wait --wait-timeout 120 postgres
+  "${restore_compose[@]}" up -d --wait --wait-timeout 180 postgres
   # The official image already creates the singleton bootstrap postgres role.
   # Keep ALTER ROLE and all other restored roles, credentials and grants.
   gzip -dc "$source/globals.sql.gz" \

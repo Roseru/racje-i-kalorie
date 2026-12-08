@@ -4,3 +4,9 @@ services:
       - "127.0.0.1:${CALORIE_SMOKE_PORT:-39443}:443"
     volumes:
       - "${CALORIE_SMOKE_CADDYFILE}:/etc/caddy/Caddyfile:ro"
+  mailpit:
+    image: axllent/mailpit:v1.32.0@sha256:0790692be935ea4420d085694f7985b1f692ca6a8771ab0e0bd8ba75ac180498
+    platform: ${CALORIE_PLATFORM:-linux/arm64}
+    networks: [edge]
+    ports:
+      - "127.0.0.1:39480:8025"

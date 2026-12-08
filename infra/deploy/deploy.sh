@@ -23,9 +23,14 @@ if [[ -e "$pending" && "$(cat "$pending")" != "$CALORIE_RELEASE" ]]; then
   exit 1
 fi
 live="$("${compose[@]}" config --format json | python3 infra/deploy/preflight.py)"
+docker_root="$(docker info --format '{{.DockerRootDir}}')"
+python3 infra/deploy/monitor.py --disk "$state" --disk "$docker_root"
 load_images
 
-"${compose[@]}" up -d --wait --wait-timeout 120 postgres
+close_gateway
+# Older bundles do not understand the gateway marker. Stop the old proxy first.
+"${compose[@]}" stop proxy
+"${compose[@]}" up -d --wait --wait-timeout 180 postgres
 if [[ -n "$("${compose[@]}" ps --all -q api)" ]]; then
   if [[ ! -e "$pending" ]]; then
     previous="$(cat "$state/current-revision")"
@@ -45,17 +50,20 @@ mv -T -- "$pending.pending" "$pending"
 "${compose[@]}" run --rm --no-deps migrate
 "${compose[@]}" run --rm --no-deps migrate python -m calorie_app.modules.catalog.cli \
   import --input /seed/base-pl.1.json.gz.bin
+"${compose[@]}" up -d --wait --wait-timeout 240 keycloak
+migrate_realm
 "${compose[@]}" up -d --wait --wait-timeout 240 api keycloak proxy
 
 retry=(curl --fail --silent --show-error --retry 20 --retry-delay 3 --retry-all-errors
-  --connect-timeout 5 --max-time 10 --retry-max-time 180)
+  --connect-timeout 5 --max-time 10 --retry-max-time 180 --noproxy '*'
+  --resolve "$PUBLIC_HOST:443:127.0.0.1")
 origin="https://$PUBLIC_HOST"
 "${retry[@]}" "$origin/health/live"
 "${retry[@]}" "$origin/health/ready"
-"${retry[@]}" -o /dev/null "$origin/api/v1/privacy"
-"${retry[@]}" -o /dev/null "$origin/api/v1/account-deletion"
-"${retry[@]}" "$origin/realms/kalorie/.well-known/openid-configuration" \
-  | python3 -c 'import json,sys; assert json.load(sys.stdin)["issuer"] == sys.argv[1]' "$origin/realms/kalorie"
+[[ "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+  --connect-timeout 5 --max-time 10 --noproxy '*' --resolve "$PUBLIC_HOST:443:127.0.0.1" \
+  "$origin/api/v1/privacy")" == 503 ]]
+"${compose[@]}" exec -T api python - "$origin" < infra/deploy/probe_candidate.py
 
 if [[ "$live" == true ]]; then
   "${compose[@]}" run --rm --no-deps worker python -m calorie_app.worker --sweep-only --once
@@ -67,3 +75,4 @@ pwd -P > "$state/current-release-directory.pending"
 mv -T -- "$state/current-release-directory.pending" "$state/current-release-directory"
 rm -f -- "$pending"
 printf '\nVerified release %s at %s\n' "$CALORIE_RELEASE" "$origin"
+open_gateway

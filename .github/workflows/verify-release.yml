@@ -63,6 +63,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends restic
       - name: Build ARM64 images and smoke-test the deployment
+        env:
+          CALORIE_SMOKE_PORT: '443'
+          CALORIE_SMOKE_NATIVE_AUTH: 'true'
         run: bash .github/ci/verify-images.sh
       - name: Store the verified deployment bundle
         if: github.event_name != 'pull_request'

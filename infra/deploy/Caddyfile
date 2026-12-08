@@ -1,15 +1,20 @@
 {$PUBLIC_HOST} {
-	@api path /api/v1/* /health/live /health/ready
-	handle @api {
-		reverse_proxy api:8000
-	}
+	route {
+		@health path /health/live /health/ready
+		reverse_proxy @health api:8000
 
-	@identity path /realms/* /resources/* /admin /admin/*
-	handle @identity {
-		reverse_proxy keycloak:8080
-	}
+		@closed not file {
+			root /run/calorie-gateway
+			try_files /ready
+		}
+		respond @closed 503
 
-	handle {
+		@api path /api/v1/*
+		reverse_proxy @api api:8000
+
+		@identity path /realms/* /resources/* /admin /admin/*
+		reverse_proxy @identity keycloak:8080
+
 		respond 404
 	}
 }
