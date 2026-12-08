@@ -128,5 +128,6 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.jackson.core)
     implementation(libs.exifinterface)
+    testImplementation(libs.junit)
     debugImplementation(libs.compose.tooling)
 }
