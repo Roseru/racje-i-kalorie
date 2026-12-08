@@ -96,6 +96,8 @@ Zaplanuj codzienną kopię z `--offsite` i zachowuj zwracany identyfikator snaps
 
 Monitor z oddzielnego hosta podany jako `python3 infra/deploy/monitor.py --public-host HOST` sprawdza health, dokładny issuer i ważność certyfikatu. Zgłasza błąd na 14 dni przed upływem ważności. Na VM uruchamiaj go także z `--disk "$HOME/calorie/state" --disk "$(docker info --format '{{.DockerRootDir}}')"`. Próg domyślny wynosi 5 GiB wolnego miejsca, tak samo jak przed etapem wdrożenia. Podłącz kod zakończenia monitora i `offsite.sh status` do alertu dla osoby dyżurnej. Próby odbioru kodów rejestracji, resetu hasła i synchronizacji wykonuj po wdrożeniu i po zmianach SMTP. Uwzględnij publiczne endpointy `/api/v1/privacy` i `/api/v1/account-deletion` w odbiorze przed podaniem ich w Play Console.
 
+Po uruchomieniu docelowego hosta ustaw repozytoryjną zmienną Actions `CALORIE_PUBLIC_HOST` na samą publiczną nazwę DNS. Workflow `Public service health` na domyślnej gałęzi wykonuje próbę z infrastruktury GitHub co godzinę i na żądanie. Błąd HTTPS, certyfikatu, readiness lub issuera kończy job błędem. Operator włącza powiadomienia o nieudanych przebiegach Actions w ustawieniach GitHub i sprawdza ich dostarczenie po wdrożeniu. Kontrolę miejsca i świeżości prywatnej kopii wykonuje oddzielnie na hoście mającym dostęp do magazynu.
+
 Do próby wybierz oddzielny projekt `calorie-rehearsal-NAZWA`. Na nowym hoście do rzeczywistego odtworzenia wybierz pusty `calorie-public` i pozostaw ingress zamknięty. Użyj `runtime.env` z poświadczeniami zgodnymi z kopią, właściwego wydania i tej samej nazwy DNS. Skrypt odrzuci istniejące kontenery lub wolumeny docelowe.
 
 ```bash

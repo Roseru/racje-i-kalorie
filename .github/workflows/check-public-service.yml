@@ -1,0 +1,23 @@
+name: Public service health
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  public-health:
+    if: ${{ vars.CALORIE_PUBLIC_HOST != '' }}
+    timeout-minutes: 3
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check public TLS, API readiness and issuer
+        env:
+          PUBLIC_HOST: ${{ vars.CALORIE_PUBLIC_HOST }}
+        run: python3 infra/deploy/monitor.py --public-host "$PUBLIC_HOST"
