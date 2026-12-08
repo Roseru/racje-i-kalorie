@@ -41,6 +41,8 @@ python infra/deploy/promote.py --bundle $archive --bundle-sha256 $archiveSha256 
 
 W nowych archiwach znajduje się też `infra/deploy/promote.py`. Pakiet zawiera obrazy ARM64 backendu, Keycloak, PostgreSQL i Caddy. Na przygotowanym hoście można wdrożyć go ręcznie bez GitHub Actions i bez pobierania obrazów z rejestru. Dostęp do DNS, HTTPS dla certyfikatu, SMTP oraz usług kopii zależy od konfiguracji hosta. Pakiety sprzed dołączenia obrazów bazowych zachowują poprzedni tryb pobierania PostgreSQL i Caddy.
 
+Przed samodzielnymi poleceniami Compose z katalogu wydania wykonaj `source infra/deploy/state.sh` oraz `use_bundle "$revision"`. Te polecenia sprawdzają archiwum i ustawiają te same lokalne nazwy obrazów, których używają wdrożenie i odtworzenie.
+
 ## 3. Uruchom HTTPS, OIDC i bazę
 
 Trzymaj `runtime.env` we wspólnym katalogu aplikacji poza katalogami wydań. Każde z pięciu haseł PostgreSQL oraz `CATALOG_PAGE_TOKEN_SECRET` wygeneruj osobnym `openssl rand -hex 32`. Ustaw `PUBLIC_OPERATOR_NAME` oraz działającą skrzynkę `PUBLIC_SUPPORT_EMAIL` dla stron prywatności i usuwania konta. Ustaw osobny bootstrap admin dla Keycloak. Po pierwszym starcie utwórz w Keycloak właściwe konto operatorskie, sprawdź dostęp i usuń konto bootstrap.
@@ -131,6 +133,8 @@ W podstawowym bezpłatnym wdrożeniu `AI_OPENAI_LIVE_ENABLED=false`, a worker ni
 
 ```bash
 export PUBLIC_HOST="$public_host" CALORIE_RELEASE="$revision"
+source infra/deploy/state.sh
+use_bundle "$revision"
 compose=(docker compose --env-file "$HOME/calorie/state/runtime.env"
   --project-name calorie-public -f infra/deploy/compose.yaml)
 "${compose[@]}" run --rm provision-ai-worker
