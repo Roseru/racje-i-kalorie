@@ -12,6 +12,10 @@ export APP_WORKER_PASSWORD=ci-worker
 export KEYCLOAK_DB_PASSWORD=ci-keycloak
 export KC_BOOTSTRAP_ADMIN_USERNAME=ci-admin
 export KC_BOOTSTRAP_ADMIN_PASSWORD=ci-keycloak-admin
+export CALORIE_SMTP_HOST=localhost
+export CALORIE_SMTP_FROM=ci@example.invalid
+export CALORIE_SMTP_AUTH=false
+export CALORIE_SMTP_STARTTLS=false
 export CATALOG_PAGE_TOKEN_SECRET
 CATALOG_PAGE_TOKEN_SECRET="$(printf '%064d' 1)"
 
