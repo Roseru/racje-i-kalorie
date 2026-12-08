@@ -18,5 +18,5 @@ for attempt in 1 2 3; do
   fi
   printf 'KSP resolution failed, retrying Gradle with refreshed dependencies (%s/3).\n' "$attempt"
   sleep "$((attempt * 15))"
-  refresh=(--refresh-dependencies)
+  refresh=(--refresh-dependencies --info)
 done
