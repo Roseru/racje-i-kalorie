@@ -57,16 +57,14 @@ public final class EmailProofAuthenticator implements Authenticator, Authenticat
         var auth = context.getAuthenticationSession();
         var realm = context.getRealm();
         var codes = context.getSession().singleUseObjects();
+        var oldId = auth.getAuthNote(Proof.PENDING_ID);
+        var pendingForm = oldId != null && codes.get(key(context, oldId)) != null
+                ? NativeLoginForms.CODE_FORM : NativeLoginForms.EMAIL_FORM;
         var cooldown = Proof.PREFIX + "cooldown:" + Proof.digest(realm.getId() + "\n" + email);
         if (!codes.putIfAbsent(cooldown, 60)) {
-            show(context, NativeLoginForms.EMAIL_FORM, "calorieEmailCooldown");
+            show(context, pendingForm, "calorieEmailCooldown");
             return;
         }
-        var oldId = auth.getAuthNote(Proof.PENDING_ID);
-        if (oldId != null) codes.remove(key(context, oldId));
-        auth.removeAuthNote(Proof.PENDING_ID);
-        auth.removeAuthNote(Proof.VERIFIED_EMAIL);
-        auth.removeAuthNote(Proof.VERIFIED_UNTIL);
 
         String id = UUID.randomUUID().toString();
         String code = String.format(Locale.ROOT, "%08d", RANDOM.nextInt(100_000_000));
@@ -78,9 +76,12 @@ public final class EmailProofAuthenticator implements Authenticator, Authenticat
                     + "Jeśli rejestracja nie była Twoja, pomiń tę wiadomość.", null);
         } catch (EmailException error) {
             codes.remove(cooldown);
-            show(context, NativeLoginForms.EMAIL_FORM, "calorieEmailDeliveryFailed");
+            show(context, pendingForm, "calorieEmailDeliveryFailed");
             return;
         }
+        if (oldId != null) codes.remove(key(context, oldId));
+        auth.removeAuthNote(Proof.VERIFIED_EMAIL);
+        auth.removeAuthNote(Proof.VERIFIED_UNTIL);
         codes.put(key(context, id), Proof.LIFETIME, Map.of(
                 "digest", Proof.digest(id + ":" + code),
                 "email", email,

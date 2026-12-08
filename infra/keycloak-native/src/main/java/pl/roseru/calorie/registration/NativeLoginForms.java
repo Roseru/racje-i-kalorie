@@ -54,8 +54,12 @@ final class NativeLoginForms extends FreeMarkerLoginFormsProvider {
                 case "calorieEmailDeliveryFailed" -> "mail_unavailable";
                 case "calorieEmailCooldown" -> "mail_wait";
                 case "invalidEmailMessage" -> "email_invalid";
-                case "emailExistsMessage", "usernameExistsMessage" -> "already_registered";
-                default -> "retry";
+                case "emailExistsMessage" -> "already_registered";
+                case "usernameExistsMessage" -> realm.isRegistrationEmailAsUsername() ? "already_registered" : "username_taken";
+                case ProvenEmailUserCreation.INVALID_USERNAME -> "username_invalid";
+                default -> "register".equals(step) && messages.stream().anyMatch(error ->
+                        "password".equals(error.getField()) || "password-confirm".equals(error.getField()))
+                        ? "password_invalid" : "retry";
             });
         }
         try {
