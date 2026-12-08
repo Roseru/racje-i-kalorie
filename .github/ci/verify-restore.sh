@@ -78,7 +78,7 @@ for volume in catalog photo; do
   [[ "$("${restored[@]}" run --rm --no-deps -T --entrypoint cat api "/app/var/$volume/.release-restore-probe")" == "$volume" ]]
 done
 
-"${restored[@]}" up -d --wait --wait-timeout 180 api keycloak proxy
+"${restored[@]}" up -d --wait --wait-timeout 240 api keycloak proxy
 https_client "$restore_project" "$("${restored[@]}" ps -q proxy)"
 verify_closed_gateway "${restored[@]}"
 CALORIE_GATEWAY_DIR="$restore_gateway" open_gateway

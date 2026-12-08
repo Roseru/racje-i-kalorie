@@ -21,7 +21,7 @@ Workflow `Verify Android and ARM64 backend` uruchamia Gradle na JDK 21, testy Py
 python infra/deploy/promote.py --run $run --branch dev/prezentacja-serwer-logowanie --sha $sha --ssh-target "ubuntu@$ip" --identity $key --known-hosts $knownHosts --public-host $publicHost
 ```
 
-Polecenie weryfikuje pomyślne wykonanie właściwego workflow dla danego repozytorium, gałęzi oraz SHA. Pobiera wyłącznie wskazane wydanie ARM64, sprawdza jego SHA256 z GitHub, przesyła do nowego katalogu wydania i uruchamia migracje oraz wdrożenie po SSH. Na koniec weryfikuje publiczny HTTPS z komputera operatora. Port SSH może pozostać ograniczony do tego komputera.
+Polecenie weryfikuje pomyślne wykonanie właściwego workflow dla danego repozytorium, gałęzi oraz SHA. Pobiera wyłącznie wskazane wydanie ARM64, sprawdza jego SHA256 z GitHub, przesyła do nowego katalogu wydania i uruchamia migracje oraz wdrożenie po SSH. Sprawdza publiczny HTTPS z komputera operatora przy zamkniętej bramie, otwiera ruch dla tej kandydatury i potwierdza issuer. W razie błędu próbuje ponownie zamknąć ruch dla tej samej rewizji pod blokadą. Port SSH może pozostać ograniczony do komputera operatora.
 
 GitHub dostarcza standardowe runnery ARM64. W prywatnym repozytorium sprawdź dostępny przydział minut i przestrzeni przed wykonaniem ręcznych buildów. [Rozliczanie GitHub Actions](https://docs.github.com/en/actions/concepts/billing-and-usage)
 

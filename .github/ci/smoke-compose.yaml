@@ -1,4 +1,7 @@
 services:
+  keycloak:
+    environment:
+      KC_CACHE: local
   proxy:
     ports: !override
       - "127.0.0.1:${CALORIE_SMOKE_PORT:-39443}:443"

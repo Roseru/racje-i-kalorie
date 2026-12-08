@@ -86,7 +86,7 @@ schema="$("${compose[@]}" exec -T postgres psql --no-psqlrc -U postgres -d calor
   "SELECT version_num FROM app.alembic_version")"
 [[ -n "$schema" ]]
 printf 'Backend schema deployed: %s\n' "$schema"
-"${compose[@]}" up -d --wait --wait-timeout 180 api keycloak proxy
+"${compose[@]}" up -d --wait --wait-timeout 240 api keycloak proxy
 https_client() {
   local project="$1" proxy="$2"
   local address=127.0.0.1 port="${CALORIE_SMOKE_PORT:-39443}"

@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 3 ]]; then
-  echo "Usage: bash infra/deploy/deploy.sh /absolute/path/runtime.env public.example.org EXPECTED_COMMIT" >&2
+if [[ $# != 3 && ( $# != 4 || ${4:-} != --hold-gateway ) ]]; then
+  echo "Usage: bash infra/deploy/deploy.sh /absolute/path/runtime.env public.example.org EXPECTED_COMMIT [--hold-gateway]" >&2
   exit 2
 fi
 
@@ -74,5 +74,9 @@ mv -T -- "$state/current-revision.pending" "$state/current-revision"
 pwd -P > "$state/current-release-directory.pending"
 mv -T -- "$state/current-release-directory.pending" "$state/current-release-directory"
 rm -f -- "$pending"
-printf '\nVerified release %s at %s\n' "$CALORIE_RELEASE" "$origin"
-open_gateway
+if [[ ${4:-} == --hold-gateway ]]; then
+  printf '\nVerified candidate %s at %s with public traffic held\n' "$CALORIE_RELEASE" "$origin"
+else
+  printf '\nVerified release %s at %s\n' "$CALORIE_RELEASE" "$origin"
+  open_gateway
+fi

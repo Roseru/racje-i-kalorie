@@ -10,7 +10,7 @@ import shlex
 import subprocess
 import tempfile
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -124,10 +124,22 @@ def promote(args, bundle):
         f"set -eu; umask 077; cd {shlex.quote(release)}; "
         "unzip -q bundle.zip; sha256sum --check SHA256SUMS; "
         'bash infra/deploy/deploy.sh "$HOME/calorie/state/runtime.env" '
-        f"{shlex.quote(args.public_host)} {args.sha}"
+        f"{shlex.quote(args.public_host)} {args.sha} --hold-gateway"
+    )
+    activate = (
+        'set -eu; umask 077; state="$HOME/calorie/state"; '
+        'exec 9>"$state/deploy.lock"; flock -w 15 9; '
+        f'test "$(cat "$state/current-release-directory")" = {shlex.quote(release)}; '
+        f'test "$(cat "$state/current-revision")" = {args.sha}; '
+        'test ! -e "$state/deploying-revision"; test ! -e "$state/recovery-pending"; '
+        f'. {shlex.quote(release + "/infra/deploy/state.sh")}; '
+        'CALORIE_GATEWAY_DIR="$state/gateway"; '
+        f"CALORIE_RELEASE={args.sha}; open_gateway"
     )
     try:
         subprocess.run([*ssh, install], check=True)
+        verify_public_host(args.public_host, held=True)
+        subprocess.run([*ssh, "bash", "-c", shlex.quote(activate)], check=True)
         verify_public_host(args.public_host)
     except (OSError, ValueError, subprocess.CalledProcessError):
         # A transport error can follow successful activation. Close only this
@@ -146,9 +158,10 @@ def promote(args, bundle):
         raise
 
 
-def verify_public_host(public_host):
+def verify_public_host(public_host, *, held=False):
     origin = f"https://{public_host}"
-    paths = ("/health/live", "/health/ready", "/realms/kalorie/.well-known/openid-configuration")
+    discovery = "/realms/kalorie/.well-known/openid-configuration"
+    paths = ("/health/live", "/health/ready") if held else ("/health/live", "/health/ready", discovery)
     for path in paths:
         with urlopen(origin + path, timeout=20) as response:
             if response.geturl() != origin + path:
@@ -156,11 +169,19 @@ def verify_public_host(public_host):
             data = json.load(response)
             expected = (
                 data.get("issuer") == origin + "/realms/kalorie"
-                if path == paths[-1]
+                if path == discovery
                 else data.get("status") == "ok"
             )
             if not expected:
                 raise ValueError(f"Publiczny test nie przeszedł dla {path}.")
+    if held:
+        for path in ("/api/v1/privacy", discovery):
+            try:
+                with urlopen(origin + path, timeout=20):
+                    raise ValueError(f"Brama wydała przedwcześnie publiczną odpowiedź dla {path}.")
+            except HTTPError as error:
+                if error.code != 503 or error.geturl() != origin + path:
+                    raise
 
 
 def main():
