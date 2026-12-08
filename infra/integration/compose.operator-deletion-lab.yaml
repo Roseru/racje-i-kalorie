@@ -1,0 +1,48 @@
+name: calorie-etap1-deletion-lab
+services:
+  postgres:
+    image: postgres:17
+    ports: ["127.0.0.1:35473:5432"]
+    environment:
+      POSTGRES_PASSWORD: synthetic-admin
+      APP_MIGRATOR_PASSWORD: synthetic-migrator
+      APP_API_PASSWORD: synthetic-api
+      APP_WORKER_PASSWORD: synthetic-worker
+      KEYCLOAK_DB_PASSWORD: synthetic-kc
+    volumes:
+      - pg:/var/lib/postgresql/data
+      - ../local/init-db.sh:/docker-entrypoint-initdb.d/10-calorie.sh:ro
+  keycloak:
+    image: ${DELETION_LAB_KEYCLOAK_IMAGE:-calorie-keycloak:etap1-users-local}
+    command: ["start", "--optimized", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: lab-admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: synthetic-kc-admin
+      KC_HOSTNAME: https://localhost:35474
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      JAVA_OPTS_KC_HEAP: "-Xms128m -Xmx448m"
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: synthetic-kc
+      CALORIE_SMTP_HOST: mailpit
+      CALORIE_SMTP_PORT: "1025"
+      CALORIE_SMTP_FROM: lab@example.invalid
+      CALORIE_SMTP_AUTH: "false"
+      CALORIE_SMTP_STARTTLS: "false"
+      CALORIE_SMTP_SSL: "false"
+    volumes:
+      - ../keycloak-native/realm.json:/opt/keycloak/data/import/realm.json:ro
+  mailpit:
+    image: axllent/mailpit:v1.32.0
+    ports: ["127.0.0.1:35476:8025"]
+  proxy:
+    image: caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
+    command: ["caddy", "reverse-proxy", "--from", "https://localhost", "--to", "http://keycloak:8080", "--internal-certs"]
+    ports: ["127.0.0.1:35474:443"]
+    volumes:
+      - proxy:/data
+volumes:
+  pg:
+  proxy:

@@ -5,6 +5,7 @@ logged: even failed token responses can contain confidential information.
 """
 
 from dataclasses import dataclass, field
+from ssl import SSLContext
 from urllib.parse import quote, urlsplit
 from uuid import UUID
 
@@ -57,11 +58,13 @@ class RealmAdminConfig:
 
 
 class KeycloakAdmin:
-    def __init__(self, configurations, *, client=None):
+    def __init__(self, configurations, *, client=None, ssl_context: SSLContext | None = None):
         self.configurations = {entry.issuer: entry for entry in configurations}
         if len(self.configurations) != len(configurations):
             raise ValueError("Duplicate exact issuer mapping")
-        self.client = client or httpx.Client(timeout=10, trust_env=False, follow_redirects=False)
+        self.client = client or httpx.Client(
+            timeout=10, trust_env=False, follow_redirects=False, verify=ssl_context or True
+        )
         self.owns_client = client is None
 
     def close(self):

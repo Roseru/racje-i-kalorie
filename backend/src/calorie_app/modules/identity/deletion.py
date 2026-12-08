@@ -7,6 +7,8 @@ inside a database transaction. The retained job permits retry after any crash.
 import argparse
 import json
 import os
+import ssl
+from contextlib import nullcontext
 from pathlib import Path
 from uuid import UUID
 
@@ -18,6 +20,7 @@ from calorie_app.integrations.keycloak.admin import (
     KeycloakAdmin,
     RealmAdminConfig,
 )
+from calorie_app.modules.identity.ledger_export import configured_delivery
 
 
 def status(connection, operation_id: UUID) -> dict:
@@ -148,11 +151,15 @@ def main(argv=None):
     parser.add_argument("--operation-id", required=True, type=UUID)
     parser.add_argument("--account-id", type=UUID)
     parser.add_argument("--expected-generation", type=int)
+    parser.add_argument("--deliver", action="store_true", help="Export at each ACK barrier")
     args = parser.parse_args(argv)
     if args.action == "begin" and (args.account_id is None or args.expected_generation is None):
         parser.error("begin requires --account-id and --expected-generation")
-    engine = create_engine(os.environ["DELETION_DATABASE_URL"], hide_parameters=True)
+    if args.deliver and args.action != "resume":
+        parser.error("--deliver requires resume")
+    engine = None
     try:
+        engine = create_engine(os.environ["DELETION_DATABASE_URL"], hide_parameters=True)
         if args.action == "begin":
             with engine.begin() as connection:
                 job = begin(
@@ -167,9 +174,13 @@ def main(argv=None):
                 RealmAdminConfig(**(entry | {"client_secret": SecretStr(entry["client_secret"])}))
                 for entry in raw
             ]
-            adapter = KeycloakAdmin(configurations)
+            ca = os.environ.get("KEYCLOAK_ADMIN_CA")
+            adapter = KeycloakAdmin(
+                configurations, ssl_context=ssl.create_default_context(cafile=ca) if ca else None
+            )
             try:
-                job = resume(engine, args.operation_id, adapter)
+                with configured_delivery() if args.deliver else nullcontext() as deliver:
+                    job = resume(engine, args.operation_id, adapter, delivery=deliver)
             finally:
                 adapter.close()
         print(json.dumps(public_status(job)))
@@ -179,7 +190,8 @@ def main(argv=None):
         # DB diagnostics can contain identity or private row values.
         parser.exit(2, "Deletion failed; inspect privileged diagnostics without exposing data\n")
     finally:
-        engine.dispose()
+        if engine is not None:
+            engine.dispose()
 
 
 if __name__ == "__main__":
