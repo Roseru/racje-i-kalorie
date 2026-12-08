@@ -44,7 +44,6 @@ jobs:
           retention-days: 7
 
   backend:
-    needs: android
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
