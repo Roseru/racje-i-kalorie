@@ -15,7 +15,8 @@ Wybierz zdjęcie posiłku, jeśli chcesz otrzymać propozycję składników i po
 ## Wersja i materiały
 
 - **Język:** polski. **Kategoria:** zdrowie i fitness. Funkcja deklarowana w Health apps to Nutrition and Weight Management.
-- **Ikona i grafika:** `ikona-512.png` oraz `grafika-1024x500.png`. Zrzuty przedstawiają prawdziwe ekrany aplikacji z demonstracyjnymi danymi.
+- Grafiki sklepu przygotowano w rozmiarach 512 × 512 i 1024 × 500 pikseli. [Ikona](ikona-512.png) · [Grafika promocyjna](grafika-1024x500.png)
+- Zrzuty 1080 × 1920 pikseli pochodzą z natywnej aplikacji uruchomionej na emulatorze. Dziennik zawiera testową porcję zapisaną przed aktualizacją. [Dziennik](screenshots/01-dziennik.png) · [Katalog MRE](screenshots/02-katalog-mre.png)
 - **Adresy dla sklepu:** HTTPS publicznego serwera z końcówką `/api/v1/privacy` lub `/api/v1/account-deletion`. Operator i działająca skrzynka do kontaktu są konfigurowane przed publikacją. Sprawdź obie strony bez logowania.
 - **Dostęp dla recenzenta:** utwórz oddzielne zwykłe konto ze zweryfikowanym adresem i syntetycznym dziennikiem. W Play Console → App content → App access podaj nazwę logowania, hasło, drogę do dziennika i analizy zdjęcia. Nie umieszczaj danych logowania na karcie widocznej dla użytkowników.
 
