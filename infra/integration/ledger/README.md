@@ -33,7 +33,12 @@
 
 1. Potwierdź własność konta przez uwierzytelnioną sesję lub zatwierdzone odzyskanie dostępu i zweryfikowany kanał kontaktu. Powiąż zgłoszenie z dokładną parą `(issuer, sub)` w zaufanej konsoli Keycloak. Użyj identyfikatora UUID użytkownika Keycloak. Wyszukanie wiadomości po deklarowanym adresie służy wyłącznie do rozpoczęcia weryfikacji.
 2. Uprawniony administrator odczytuje UUID konta, stan i generację w bazie aplikacji. Stosuje parametryzowane zapytanie `SELECT id, generation, state FROM app.user_accounts WHERE issuer = $1 AND subject = $2`. Polecenie usuwające używa UUID konta i generacji. Sekrety i tokeny użytkownika pozostają po stronie użytkownika.
-3. Konto istniejące tylko w Keycloak można doprowadzić do przejścia tego samego protokołu. Po zweryfikowaniu wniosku użytkownik loguje się do aplikacji i pozwala jej na zwykłe powiązanie konta z API. Aplikacja używa `POST /api/v1/me/bootstrap` z własnym tokenem i kluczem idempotencji. Ten etap może wykonać klient bez zapisywania posiłku i bez importu dziennika gościa. Następnie administrator potwierdza w bazie tę samą parę `(issuer, sub)` i odczytuje UUID oraz generację. Przy braku dostępu przeprowadź odzyskanie konta w zaufanym Keycloak i wróć do tego kroku. Jeśli w bazie jest już blokada tego subjectu, rozlicz lub wznów istniejącą operację. Dziennik w trybie gościa znajduje się na urządzeniu i użytkownik czyści go lokalnie.
+3. Dla zweryfikowanego konta istniejącego tylko w Keycloak administrator przyjmuje wniosek bez pierwszego bootstrap API. Po potwierdzeniu dokładnego `issuer/sub` uruchamia `begin-identity` z chronionym `DELETION_INTAKE_DATABASE_URL` (login migratora) i konfiguracją Keycloak z następnego punktu. Narzędzie autoryzowanym odczytem potwierdza tożsamość w zaufanym realmie i w jednej transakcji tworzy minimalny wiersz oraz uruchamia zwykłe `begin`. Używa istniejącego konta, jeśli klient zdążył się powiązać. Wznowienie korzysta z osobnego, zwykłego loginu operatora. Jeśli jest już blokada subjectu, odszukaj wcześniejszą operację. Dziennik gościa użytkownik czyści lokalnie na urządzeniu.
+
+   ```sh
+   python -m calorie_app.modules.identity.deletion begin-identity \
+     --issuer "$EXACT_ISSUER" --subject "$VERIFIED_SUBJECT" --operation-id "$OPERATION"
+   ```
 4. Ustaw `DELETION_DATABASE_URL` z loginem operatora i `KEYCLOAK_ADMIN_CONFIG` ze ścieżką do prywatnego JSON. Każdy element listy ma pola `issuer`, `admin_base_url`, `realm`, `client_id`, `client_secret`. Użyj odrębnego confidential client z uprawnieniami odczytu i usunięcia użytkownika w tym realmie. Zarządzaj ACL poza klientem aplikacji. Legacy rola `realm-management/manage-users` obejmuje też tworzenie i edycję, więc chroń ten sekret jak konto administracyjne. Produkcyjne endpointy są dokładnymi adresami HTTPS. Gdy Keycloak używa prywatnego CA, ustaw `KEYCLOAK_ADMIN_CA` na zaufany plik PEM operatora.
    W Keycloak 26.8.2 dodaj wbudowany `kc-admin-api` jako domyślny zakres wyłącznie do confidential client operatora. Zapewnia wymagany scope i audience w tokenie Admin REST API. Uprawnienia konta serwisowego w realmie są nadal wymagane. [Instrukcja aktualizacji Keycloak](https://www.keycloak.org/docs/26.8.2/upgrading/)
 
@@ -72,7 +77,40 @@ Zachowaj `recovery-pending` i odizoluj odtworzone PostgreSQL, Keycloak oraz wszy
      --envelopes "$ENVELOPES"
    ```
 
-4. Replay odtwarza blokady subjectów oraz stan `deleting`, również dla nieukończonych operacji i przy braku wiersza konta. Wynik jawnie zwraca `cleanup_complete=false` i `reopen_authorized=false`. Odtworzony Keycloak może zawierać usuniętych użytkowników, a wykazana blokada API nie usuwa ponownie prywatnego grafu z przywróconej bazy. Istniejący kontrakt wymaga oddzielnie odebranego cutoveru, autoryzacji ponownego usunięcia tych samych tożsamości w odtworzonym Keycloak i usunięcia grafów z bazy i wolumenu zdjęć. Te operacje nie są dostępne po zamrożeniu źródła w bieżącym CLI. Pozostaw środowisko zamknięte do czasu wdrożenia i weryfikacji tej procedury. Przed otwarciem ruchu wymagane są dowody braku użytkowników Keycloak, trwałych blokad API i braku docelowych danych, poprawności konta kontrolnego oraz jawny dowód nowego cutoveru z działającym odbiornikiem. `restore.sh` ma zachować `recovery-pending` po PASS replay, przy braku dowolnego dowodu i przy testowym pinie. Sam wpis w tabeli receipts nie może być bramką otwarcia.
+4. Replay starszej kopii odtwarza blokady subjectów i `deleting`; jego wynik pozostawia `recovery-pending`. Do normalnego wznowienia wybierz procedurę poniżej. Jeśli nie istnieje kompletna, oczyszczona kopia sięgająca dokładnie podpisanego cutoffu, ten wariant odzyskania pozostaje zamknięty. Zachowaj starszą kopię i dowody do odrębnego rozliczenia.
+
+## Wznowienie z oczyszczonej kopii dokładnie w cutoffie
+
+1. Dla planowanego odtworzenia zatrzymaj dopływ operacji, dokończ rozpoczęte usunięcia i dostarcz ACK wyniku purge. Wykonaj prywatne `python -m calorie_app.worker --sweep-only --once` aż znikną intencje sprzątania i pliki usuniętych kont. Przy zamknięciu zapisów zrób parowaną kopię PostgreSQL aplikacji, Keycloak i wolumenów zgodnie z `infra/deploy/backup.sh`. W wariancie po awarii potrzebujesz wcześniej zapisanej takiej kopii. Jej ostatni ACK ma być równy cutoffowi co do sekwencji i hasha. Każda operacja w niezależnym prefiksie ma kończyć się `purge/confirmed`. Zachowaj oryginalną kopię źródłową i oddzielny dowód jego trwałego odcięcia. Gdy stary host lub jego klucze mogły zostać przejęte, stosuj odrębną procedurę wymiany strumienia.
+2. Zamroź dotychczasowy niezależny magazyn i zweryfikuj jego cutoff oraz pełny prefiks zgodnie z poprzednią sekcją. Zainicjuj **osobny** magazyn odbiornika z zamrożonego prefiksu. Użyj tego samego pinu i kluczy strumienia, nowej ścieżki SQLite, osobnego endpointu TLS i nowego bearera. Dopuść do nowego endpointu tylko odtworzony eksporter. Zachowaj poprzedni magazyn jako zamrożone archiwum. Po przełączeniu jedynym aktywnym odbiornikiem tego strumienia pozostaje następca.
+
+   ```sh
+   python infra/integration/ledger_receiver.py seed-replacement --settings "$RECEIVER_SETTINGS" \
+     --fence-pin "$FENCE_PIN" --output "$REPLACEMENT_DB"
+   python infra/integration/ledger_receiver.py serve --settings "$REPLACEMENT_SETTINGS"
+   ```
+
+3. Odtwórz **oczyszczoną parowaną kopię** zwykłym `restore.sh` do pustego celu. Przygotuj prywatny dostęp do odtworzonego Keycloak pod dokładnym issuerem przez odseparowany proxy z TLS i prywatnym rozwiązywaniem DNS. Publiczny ingress i procesy zapisujące pozostają zamknięte. `KEYCLOAK_ADMIN_CONFIG` i CA wskazują prywatny dostęp do tego celu. `LEDGER_RESTORE_DATABASE_URL` wskazuje odtworzoną bazę migratora. Zmienne eksportera wskazują następcę. Argument `--photo-root` wskazuje rzeczywisty odtworzony wolumen zdjęć. `--state` to katalog z *oryginalnym* znacznikiem wygenerowanym przez `restore.sh`. Administrator zatwierdzający wcześniej przypina w tym katalogu `recovery-approval.pub` (Ed25519 PEM). Osoba wykonująca próbę otrzymuje tylko klucz publiczny.
+4. Wykonaj `prepare`. Narzędzie porównuje ACK z podpisanym cutoffem, pin i hash dowodu odcięcia, manifest kopii ze znacznikiem restore, generacje i blokady celów ze strumieniem. Sprawdza brak użytkowników przez autoryzowany Admin REST API przy dokładnym issuerze, brak intencji sprzątania, zgodność plików zdjęć z hashami zachowanych analiz oraz podpisany ACK od następcy. Brak któregokolwiek dowodu zatrzymuje przełączenie.
+
+   ```sh
+   args=(--state "$STATE" --manifest "$SNAPSHOT/SHA256SUMS" --trust "$TRUST"
+         --cutoff "$CUTOFF" --fence-pin "$FENCE_PIN" --fence-evidence "$FENCE_EVIDENCE"
+         --envelopes "$ENVELOPES" --photo-root "$RESTORED_PHOTOS")
+   python -m calorie_app.modules.identity.ledger_cutover prepare "${args[@]}" > "$CANDIDATE_PROOF"
+   ```
+
+5. Osoba zatwierdzająca weryfikuje tożsamość obu hostów, fizyczne odcięcie starego źródła i poprzedniego odbiornika, mapowania wolumenów oraz dowody celów i podpisuje **dokładne bajty** raportu. Prywatny klucz pozostaje poza odtwarzanym hostem. `apply` ponawia wszystkie kontrole i weryfikuje podpis pod odtworzonym raportem. Łączy ten sam strumień i jego istniejącą historię z nową epoką odtworzonego PostgreSQL, zapisuje trwałe potwierdzenie i pod blokadą wdrożenia archiwizuje znacznik jako `recovery-approved-*`. Publiczny ingress pozostaje zamknięty. Po błędzie lub awarii między transakcją a zmianą nazwy ponów z tym samym podpisem.
+
+   ```sh
+   # Na odrębnej stacji zatwierdzającej
+   openssl pkeyutl -sign -inkey "$PRIVATE_APPROVAL_KEY" -rawin \
+     -in "$CANDIDATE_PROOF" -out "$APPROVAL"
+   # Na odtworzonym celu
+   python -m calorie_app.modules.identity.ledger_cutover apply "${args[@]}" --approval "$APPROVAL"
+   ```
+
+6. Zweryfikuj odnowione logowanie i standardowy zapis/odczyt konta kontrolnego przez prywatny endpoint. Sprawdź odmowę logowania usuniętych użytkowników i odmowę dostępu do API. Użyj zwykłej próby wdrożenia z zamkniętym gateway przed udostępnieniem ruchu. Jeśli kandydat lub jego odcięcie uległy zmianie, zatrzymaj przełączenie. Nie usuwaj ręcznie znaczników recovery.
 
 ## Próba syntetyczna
 
@@ -85,6 +123,6 @@ python infra/integration/rehearse_operator_deletion.py --synthetic-docker-lab
 python -m pytest -q infra/integration/tests/test_ledger_receiver.py
 ```
 
-Próba tworzy tymczasowy odbiornik HTTPS, zapisuje archiwum PostgreSQL po potwierdzeniu kotwicy i przed pierwszym usunięciem, wykonuje protokół na dwóch zweryfikowanych kontach i odtwarza archiwum do osobnej bazy. Używa wyłącznie testowego pinu `contract-test`. Ten zakres sprawdza blokadę przywróconego konta i odmowę otwarcia ruchu. Próba nie jest odbiorem odtwarzania Keycloak, odcięcia produkcyjnego źródła ani niezależnego hosta odbiornika.
+Próba zapisuje kopię sprzed usunięcia, przeprowadza dwa zweryfikowane usunięcia (w tym konto bez bootstrapu), sprząta plik zdjęcia i zapisuje oczyszczoną kopię. Odtwarza obie bazy i wolumen zdjęć, weryfikuje odmowę przełączenia starszej kopii oraz kopii z niepowiązanym plikiem i przeprowadza podpisane testowe przełączenie. Niezależny pin `contract-test` działa wyłącznie dla lokalnego issuera w trybie testowym. Próba weryfikuje świeże logowanie i synchronizację konta kontrolnego po przełączeniu. Odbiór produkcyjnego odcięcia i rzeczywistego niezależnego hosta wymaga oddzielnej próby.
 
 Do zachowania syntetycznego magazynu SQLite i materiałów replay dodaj `--state-dir` z nowym prywatnym katalogiem poza repozytorium. Katalog zawiera testowe klucze i dane konfiguracji. Zatrzymanie projektu Dockera zachowuje jego wolumeny.

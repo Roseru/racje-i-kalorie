@@ -23,6 +23,8 @@ from calorie_app.modules.identity.ledger_contract import (
     make_ack,
     make_cutoff,
     require,
+    validate_restore,
+    verify_cutoff,
     verify_event,
 )
 
@@ -232,6 +234,28 @@ class Receiver:
             ]
 
 
+def seed_replacement(receiver, target, fence_pin):
+    """Keep the original store frozen and seed a separate store at its signed head."""
+    with receiver.connection() as db:
+        db.execute("BEGIN")
+        receiver.validate(db)
+        (raw_cutoff,) = db.execute("SELECT cutoff FROM control WHERE id=1").fetchone()
+        require(raw_cutoff is not None, "receiver_not_frozen")
+        cutoff = verify_cutoff(receiver.trust, unique_json(raw_cutoff), fence_pin)
+        envelopes = [
+            unique_json(row[0]) for row in db.execute("SELECT value FROM batches ORDER BY id")
+        ]
+    point = make_ack(receiver.trust, cutoff["sequence"], cutoff["chain_hash"])
+    validate_restore(
+        receiver.trust, envelopes, backup_point=point, cutoff=cutoff, fence_pin=fence_pin
+    )
+    replacement = Receiver.initialize(target, receiver.trust)
+    for envelope in envelopes:
+        ack = replacement.deliver(envelope)
+    require(ack == point, "replacement_head_mismatch")
+    return replacement
+
+
 def create_app(receiver, bearer):
     require(
         isinstance(bearer, str) and 32 <= len(bearer) <= 256 and bearer.isascii(),
@@ -293,7 +317,7 @@ def configuration(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("init", "serve", "export", "freeze"))
+    parser.add_argument("action", choices=("init", "serve", "export", "freeze", "seed-replacement"))
     parser.add_argument("--settings", type=Path, required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--fence-pin", type=Path)
@@ -318,6 +342,12 @@ def main():
                     log_level="warning",
                     limit_concurrency=16,
                     timeout_keep_alive=5,
+                )
+            elif args.action == "seed-replacement":
+                require(args.fence_pin is not None, "independent_fence_pin_required")
+                require(args.output is not None, "new_output_required")
+                seed_replacement(
+                    receiver, args.output, FencePin(**unique_json(args.fence_pin.read_bytes()))
                 )
             else:
                 require(args.output is not None, "new_output_required")

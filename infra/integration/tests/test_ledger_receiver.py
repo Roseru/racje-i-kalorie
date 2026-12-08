@@ -249,6 +249,32 @@ def test_frozen_cutoff_survives_restart_and_blocks_writes(prepared):
         reopened.freeze(dataclasses.replace(pin, fence_id=str(uuid4())))
 
 
+def test_seed_replacement_requires_exact_frozen_pin_and_preserves_old_store(prepared, tmp_path):
+    receiver, trust, anchor, second = prepared
+    initial = envelope(trust, [anchor])
+    receiver.deliver(initial)
+    pin = FencePin(
+        **trust.identity(),
+        fence_id=str(uuid4()),
+        fence_sha256=hashlib.sha256(b"cutover rehearsal").hexdigest(),
+        scope="contract-test",
+    )
+    target = tmp_path / "replacement.sqlite"
+    with pytest.raises(LedgerInvalid, match="receiver_not_frozen"):
+        receiver_module.seed_replacement(receiver, target, pin)
+    cutoff = receiver.freeze(pin)
+    with pytest.raises(LedgerInvalid):
+        receiver_module.seed_replacement(
+            receiver, target, dataclasses.replace(pin, fence_id=str(uuid4()))
+        )
+    replacement = receiver_module.seed_replacement(receiver, target, pin)
+    assert replacement.export() == [initial]
+    assert replacement.deliver(envelope(trust, [second]))["sequence"] == 2
+    assert receiver.freeze(pin) == cutoff
+    with pytest.raises(LedgerInvalid, match="receiver_frozen"):
+        receiver.deliver(envelope(trust, [second]))
+
+
 def test_http_auth_validation_and_storage_error(prepared, monkeypatch):
     receiver, trust, anchor, _ = prepared
     token = "t" * 48

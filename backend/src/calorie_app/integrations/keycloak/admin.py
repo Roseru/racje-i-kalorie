@@ -71,7 +71,7 @@ class KeycloakAdmin:
         if self.owns_client:
             self.client.close()
 
-    def delete_and_confirm(self, issuer: str, subject: str) -> None:
+    def _authorize_target(self, issuer: str, subject: str):
         config = self.configurations.get(issuer)
         if config is None:
             raise AdminFailure("identity_provider_unconfigured")
@@ -81,37 +81,52 @@ class KeycloakAdmin:
                 raise ValueError
         except (TypeError, ValueError):
             raise AdminFailure("identity_provider_invalid_subject") from None
+        token_response = self.client.post(
+            config.issuer + "/protocol/openid-connect/token",
+            data={
+                "grant_type": "client_credentials",
+                "client_id": config.client_id,
+                "client_secret": config.client_secret.get_secret_value(),
+            },
+        )
+        if token_response.status_code != 200:
+            raise AdminFailure("identity_provider_admin_denied")
+        token = token_response.json().get("access_token")
+        if not isinstance(token, str) or not token:
+            raise AdminFailure()
+        headers = {"Authorization": "Bearer " + token}
+        users = config.admin_base_url + "/admin/realms/" + config.realm + "/users"
+        # A collection probe authenticates the realm before interpreting a target 404.
+        probe = self.client.get(users, params={"max": 1}, headers=headers)
+        if probe.status_code != 200 or not isinstance(probe.json(), list):
+            raise AdminFailure("identity_provider_admin_denied")
+        return users + "/" + subject, headers
+
+    def _target(self, target, headers, subject):
+        response = self.client.get(target, headers=headers)
+        if response.status_code == 404:
+            return None
+        if response.status_code != 200:
+            raise AdminFailure("identity_provider_admin_denied")
+        user = response.json()
+        if not isinstance(user, dict) or user.get("id") != subject:
+            raise AdminFailure("identity_provider_target_mismatch")
+        return user
+
+    def user_exists(self, issuer: str, subject: str) -> bool:
         try:
-            token_response = self.client.post(
-                config.issuer + "/protocol/openid-connect/token",
-                data={
-                    "grant_type": "client_credentials",
-                    "client_id": config.client_id,
-                    "client_secret": config.client_secret.get_secret_value(),
-                },
-            )
-            if token_response.status_code != 200:
-                raise AdminFailure("identity_provider_admin_denied")
-            token = token_response.json().get("access_token")
-            if not isinstance(token, str) or not token:
-                raise AdminFailure()
-            headers = {"Authorization": "Bearer " + token}
-            users = config.admin_base_url + "/admin/realms/" + config.realm + "/users"
-            # This authorized collection probe rules out a wrong/missing realm,
-            # unauthenticated gateway 404, or expired/underprivileged token.
-            probe = self.client.get(users, params={"max": 1}, headers=headers)
-            if probe.status_code != 200 or not isinstance(probe.json(), list):
-                raise AdminFailure("identity_provider_admin_denied")
-            target = users + "/" + subject
-            before = self.client.get(target, headers=headers)
-            if before.status_code == 200:
-                if before.json().get("id") != subject:
-                    raise AdminFailure("identity_provider_target_mismatch")
+            target, headers = self._authorize_target(issuer, subject)
+            return self._target(target, headers, subject) is not None
+        except (httpx.HTTPError, ValueError, TypeError, KeyError):
+            raise AdminFailure() from None
+
+    def delete_and_confirm(self, issuer: str, subject: str) -> None:
+        try:
+            target, headers = self._authorize_target(issuer, subject)
+            if self._target(target, headers, subject) is not None:
                 removed = self.client.delete(target, headers=headers)
                 if removed.status_code not in (204, 404):
                     raise AdminFailure("identity_provider_admin_denied")
-            elif before.status_code != 404:
-                raise AdminFailure("identity_provider_admin_denied")
             after = self.client.get(target, headers=headers)
             if after.status_code != 404:
                 raise AdminFailure("identity_provider_absence_unconfirmed")

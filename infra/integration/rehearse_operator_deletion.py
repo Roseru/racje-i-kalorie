@@ -1,6 +1,7 @@
 """Synthetic-only operator acceptance test for the Etap 1 loopback Docker lab."""
 
 import argparse
+import io
 import ipaddress
 import json
 import os
@@ -9,7 +10,9 @@ import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,11 +23,17 @@ import psycopg
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
+from PIL import Image
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 from calorie_app.core.config import Settings
 from calorie_app.main import create_app
+from calorie_app.modules.ai.cleanup import sweep
+from calorie_app.modules.ai.storage import PhotoStorage, _Windows
 from calorie_app.modules.identity.ledger_contract import digest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,7 +50,10 @@ DELETION = ["-m", "calorie_app.modules.identity.deletion"]
 RESTORE = ["-m", "calorie_app.modules.identity.ledger_restore"]
 EXPORT = ["-m", "calorie_app.modules.identity.ledger_export"]
 PG_CONTAINER = "calorie-etap1-deletion-lab-postgres-1"
-RESTORED = "calorie_deletion_restore_lab"
+RESTORED = "calorie_deletion_restore_old"
+CLEAN_DB = "calorie_deletion_cutover_lab"
+CLEAN_KC = "keycloak_deletion_cutover_lab"
+CUTOVER = ["-m", "calorie_app.modules.identity.ledger_cutover"]
 
 
 def command(*args, env, code=0, retry_provider=False):
@@ -234,7 +246,7 @@ def register(keycloak_tls):
     )
     code, tokens = auth.tokens(callback)
     assert code == 200 and claims(tokens["id_token"])["email_verified"] is True
-    return tokens
+    return tokens | {"lab_username": username, "lab_password": password}
 
 
 def bootstrap(api, headers):
@@ -282,7 +294,24 @@ def docker_pg(*args, data=None):
     ).stdout
 
 
-def exercise(env, receiver_options, keycloak_tls):
+def add_photo_fixture(db, owner, root):
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4), "blue").save(buffer, "JPEG")
+    image = buffer.getvalue()
+    key = uuid4().hex
+    PhotoStorage(root).activate(key, image)
+    db.execute(
+        """INSERT INTO app.ai_analyses(id,owner_id,generation,sync_epoch,profile,original_hash,
+          prepared_hash,width,height,storage_key,accepted_at,photo_expires_at,state)
+          SELECT gen_random_uuid(),%s,1,sync_epoch,'{}',%s,%s,4,4,%s,
+                 statement_timestamp(),statement_timestamp()+interval '24 hours','queued'
+          FROM app.installation_state WHERE id=1""",
+        (owner, digest(image), digest(image), key),
+    )
+    return root / (key + ".jpg")
+
+
+def exercise(env, receiver_options, keycloak_tls, photo_root):
     settings = Settings(
         _env_file=None,
         environment="test",
@@ -306,6 +335,7 @@ def exercise(env, receiver_options, keycloak_tls):
         control = register(keycloak_tls)
         control_headers = {"Authorization": "Bearer " + control["access_token"]}
         bootstrap(api, control_headers).raise_for_status()
+        targets = []
         for with_diary in (True, False):
             tokens = register(keycloak_tls)
             subject = claims(tokens["access_token"])["sub"]
@@ -316,31 +346,48 @@ def exercise(env, receiver_options, keycloak_tls):
                 ).fetchone()
                 is None
             )
-            account = bootstrap(api, headers).raise_for_status().json()
-            owner = account["account_id"]
+            operation = ("--operation-id", str(uuid4()))
             if with_diary:
+                account = bootstrap(api, headers).raise_for_status().json()
+                owner = account["account_id"]
                 write_diary(api, headers, account)
-            snapshot = api.get("/api/v1/sync/pull", headers=headers).raise_for_status().json()
-            assert bool(snapshot["entities"]) == with_diary
-            assert db.execute(
-                "SELECT count(*) FROM app.weights WHERE owner_id=%s", (owner,)
-            ).fetchone() == (int(with_diary),)
-            if with_diary:
+                snapshot = api.get("/api/v1/sync/pull", headers=headers).raise_for_status().json()
+                assert snapshot["entities"]
+                photo = add_photo_fixture(db, owner, photo_root)
+                assert photo.is_file()
+                photo_before = photo.name, photo.read_bytes()
                 # The exact snapshot head must already carry a durable receiver ACK.
                 command(*EXPORT, env=env | receiver_options)
                 archive = docker_pg("pg_dump", "-U", "postgres", "-Fc", "calorie_app")
                 restored_target = owner, subject, headers
-            operation = ("--operation-id", str(uuid4()))
-            command(
-                *DELETION,
-                "begin",
-                *operation,
-                "--account-id",
-                owner,
-                "--expected-generation",
-                str(account["account_generation"]),
-                env=env,
-            )
+                command(
+                    *DELETION,
+                    "begin",
+                    *operation,
+                    "--account-id",
+                    owner,
+                    "--expected-generation",
+                    str(account["account_generation"]),
+                    env=env,
+                )
+            else:
+                intake = json.loads(
+                    command(
+                        *DELETION,
+                        "begin-identity",
+                        *operation,
+                        "--issuer",
+                        ISSUER,
+                        "--subject",
+                        subject,
+                        env=env,
+                    )
+                )
+                owner = intake["account_id"]
+                assert db.execute(
+                    "SELECT count(*) FROM app.online_receipts WHERE owner_id=%s", (owner,)
+                ).fetchone() == (0,)
+            targets.append((subject, tokens))
             # The receiver has no ACK for begin. A fresh bootstrap is blocked.
             command(*DELETION, "resume", *operation, env=env, code=2)
             pending = json.loads(command(*DELETION, "status", *operation, env=env))
@@ -398,41 +445,23 @@ def exercise(env, receiver_options, keycloak_tls):
         print(
             f"PASS isolated control identity and {ack} durable events including anchor", flush=True
         )
-    return archive, restored_target, settings
+    engine = create_engine(env["DELETION_INTAKE_DATABASE_URL"], hide_parameters=True)
+    try:
+        result = sweep(engine, sessionmaker(engine), photo_root)
+    finally:
+        engine.dispose()
+    assert result["storage_available"] and result["removed"] == 1 and not photo.exists()
+    print("PASS application purge queued photo cleanup and the worker removed the file", flush=True)
+    return archive, restored_target, settings, control, targets, photo_before
 
 
-def exercise_restore(folder, receiver, pin, env, snapshot):
-    archive, (owner, subject, headers), settings = snapshot
-    fence = folder / "test-fence.json"
-    fence.write_text(
-        json.dumps(
-            {
-                **{
-                    key: pin[key]
-                    for key in ("installation_id", "stream_id", "anchor_id", "receiver_id")
-                },
-                "fence_id": str(uuid4()),
-                "fence_sha256": digest(b"synthetic writers stopped"),
-                "scope": "contract-test",
-            }
-        ),
-        encoding="utf-8",
-    )
-    cutoff, envelopes = folder / "cutoff.json", folder / "envelopes.json"
-    command(
-        RECEIVER,
-        "freeze",
-        "--settings",
-        receiver,
-        "--fence-pin",
-        fence,
-        "--output",
-        cutoff,
-        env=env,
-    )
-    command(RECEIVER, "export", "--settings", receiver, "--output", envelopes, env=env)
+def exercise_restore(folder, receiver, env, snapshot, fence, cutoff, envelopes):
+    archive, (owner, subject, headers), settings, _, _, photo_before = snapshot
     docker_pg("createdb", "-U", "postgres", "-O", "calorie_app_migrator", RESTORED)
     docker_pg("pg_restore", "-U", "postgres", "--exit-on-error", "-d", RESTORED, data=archive)
+    old_photos = folder / "old-photos"
+    old_photos.mkdir()
+    (old_photos / photo_before[0]).write_bytes(photo_before[1])
     restored_env = env | {
         "LEDGER_RESTORE_DATABASE_URL": f"postgresql+psycopg://calorie_app_migrator:synthetic-migrator@{DB_HOST}/{RESTORED}",
     }
@@ -496,6 +525,315 @@ def exercise_restore(folder, receiver, pin, env, snapshot):
     )
 
 
+def lab_compose(*args, env=None):
+    subprocess.run(
+        [
+            "docker",
+            "compose",
+            "-f",
+            ROOT / "infra/integration/compose.operator-deletion-lab.yaml",
+            *args,
+        ],
+        env=env,
+        check=True,
+        timeout=180,
+    )
+
+
+def dump_and_fence(folder, receiver, pin, env, photo_root):
+    lab_compose("stop", "-t", "40", "keycloak")
+    keycloak = "calorie-etap1-deletion-lab-keycloak-1"
+    state = subprocess.check_output(
+        ["docker", "inspect", "-f", "{{.State.Running}}", keycloak], text=True, timeout=20
+    ).strip()
+    assert state == "false"
+    for db in ("calorie_app", "keycloak"):
+        (folder / (db + ".dump")).write_bytes(docker_pg("pg_dump", "-U", "postgres", "-Fc", db))
+    with tarfile.open(folder / "photo.tar.gz", "w:gz") as archive:
+        archive.add(photo_root, arcname=".")
+    manifest = folder / "SHA256SUMS"
+    manifest.write_text(
+        "".join(
+            f"{digest((folder / item).read_bytes())}  {item}\n"
+            for item in ("calorie_app.dump", "keycloak.dump", "photo.tar.gz")
+        ),
+        encoding="ascii",
+    )
+    for db in ("calorie_app", "keycloak"):
+        docker_pg(
+            "psql",
+            "-U",
+            "postgres",
+            "-d",
+            "postgres",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-c",
+            f"ALTER DATABASE {db} ALLOW_CONNECTIONS false",
+        )
+    source = docker_pg(
+        "psql",
+        "-U",
+        "postgres",
+        "-d",
+        "postgres",
+        "-Atc",
+        "SELECT count(*) FROM pg_database WHERE datname IN ('calorie_app','keycloak') "
+        "AND NOT datallowconn",
+    )
+    assert source.strip() == b"2"
+    proof, fence = folder / "fence-evidence.json", folder / "test-fence.json"
+    proof.write_bytes(
+        json.dumps(
+            {
+                "original_keycloak_stopped": state == "false",
+                "source_db_connections_disabled": 2,
+                "application_processes": "source ASGI test client and exporter closed",
+            },
+            sort_keys=True,
+        ).encode()
+    )
+    fence.write_text(
+        json.dumps(
+            {
+                **{
+                    key: pin[key]
+                    for key in ("installation_id", "stream_id", "anchor_id", "receiver_id")
+                },
+                "fence_id": str(uuid4()),
+                "fence_sha256": digest(proof.read_bytes()),
+                "scope": "contract-test",
+            }
+        ),
+        encoding="utf-8",
+    )
+    cutoff, envelopes = folder / "cutoff.json", folder / "envelopes.json"
+    command(
+        RECEIVER,
+        "freeze",
+        "--settings",
+        receiver,
+        "--fence-pin",
+        fence,
+        "--output",
+        cutoff,
+        env=env,
+    )
+    command(RECEIVER, "export", "--settings", receiver, "--output", envelopes, env=env)
+    return manifest, proof, fence, cutoff, envelopes
+
+
+def restored_api_settings(settings, database):
+    url = f"postgresql+psycopg://calorie_app_api:synthetic-api@{DB_HOST}/{database}"
+    return settings.model_copy(update={"database_url": type(settings.database_url)(url)})
+
+
+def wait_keycloak(keycloak_tls):
+    with httpx.Client(verify=keycloak_tls, trust_env=False, timeout=5) as client:
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            try:
+                ready = client.get(ISSUER + "/.well-known/openid-configuration")
+                if ready.status_code == 200 and ready.json()["issuer"] == ISSUER:
+                    return
+            except httpx.TransportError:
+                pass
+            time.sleep(2)
+    raise RuntimeError("restored synthetic Keycloak did not become ready")
+
+
+def restore_pair(folder, env, keycloak_tls):
+    for name, owner, filename in (
+        (CLEAN_DB, "calorie_app_migrator", "calorie_app.dump"),
+        (CLEAN_KC, "keycloak", "keycloak.dump"),
+    ):
+        docker_pg("createdb", "-U", "postgres", "-O", owner, name)
+        docker_pg(
+            "pg_restore",
+            "-U",
+            "postgres",
+            "--exit-on-error",
+            "-d",
+            name,
+            data=(folder / filename).read_bytes(),
+        )
+    docker_pg(
+        "psql",
+        "-U",
+        "postgres",
+        "-d",
+        CLEAN_DB,
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-c",
+        "BEGIN; UPDATE app.nemesis_control SET enabled=false; "
+        "UPDATE app.installation_state SET sync_epoch=gen_random_uuid() WHERE id=1; "
+        "DELETE FROM app.sync_sessions; UPDATE app.ai_controls SET dispatch_open=false, "
+        "closed_at=coalesce(closed_at,clock_timestamp()) WHERE id=1; COMMIT",
+    )
+    root = folder / "restored-photos"
+    root.mkdir(mode=0o700)
+    with tarfile.open(folder / "photo.tar.gz") as archive:
+        archive.extractall(root, filter="data")
+    lab_compose(
+        "up",
+        "-d",
+        "--no-deps",
+        "--force-recreate",
+        "keycloak",
+        env=env | {"DELETION_LAB_KEYCLOAK_DATABASE": CLEAN_KC},
+    )
+    wait_keycloak(keycloak_tls)
+    return root
+
+
+def exercise_cutover(folder, receiver, pin, env, photo_root, keycloak_tls, snapshot):
+    manifest, evidence, fence, cutoff, envelopes = dump_and_fence(
+        folder, receiver, pin, env, photo_root
+    )
+    restored_photos = restore_pair(folder, env, keycloak_tls)
+    exercise_restore(folder, receiver, env, snapshot, fence, cutoff, envelopes)
+
+    replacement_dir = folder / "replacement"
+    replacement_dir.mkdir(mode=0o700)
+    for name in ("source.key", "ack.key"):
+        (replacement_dir / name).write_bytes((folder / name).read_bytes())
+    replacement, options = receiver_files(replacement_dir, pin)
+    replacement_db = replacement_dir / "receiver.sqlite"
+    command(
+        RECEIVER,
+        "seed-replacement",
+        "--settings",
+        receiver,
+        "--fence-pin",
+        fence,
+        "--output",
+        replacement_db,
+        env=env,
+    )
+    runtime = folder / "recovery-state"
+    runtime.mkdir()
+    pending = runtime / "recovery-pending"
+    pending.write_text(
+        f"{'a' * 40}\nlocalhost\nsynthetic\nacknowledged\n"
+        f"{digest(manifest.read_bytes())}  SHA256SUMS\n",
+        encoding="utf-8",
+    )
+    dsn = f"postgresql+psycopg://calorie_app_migrator:synthetic-migrator@{DB_HOST}/{CLEAN_DB}"
+    cutover_env = env | options | {"LEDGER_RESTORE_DATABASE_URL": dsn}
+    args = (
+        "--state",
+        runtime,
+        "--manifest",
+        manifest,
+        "--trust",
+        receiver,
+        "--cutoff",
+        cutoff,
+        "--fence-pin",
+        fence,
+        "--fence-evidence",
+        evidence,
+        "--envelopes",
+        envelopes,
+        "--photo-root",
+        restored_photos,
+    )
+    with running_receiver(replacement, options, cutover_env):
+        command(*CUTOVER, "prepare", *args, env=cutover_env, code=2)
+        wrong_db = cutover_env | {"LEDGER_RESTORE_DATABASE_URL": dsn.replace(CLEAN_DB, RESTORED)}
+        command(*CUTOVER, "prepare", *args, "--contract-test", env=wrong_db, code=2)
+        # A resurrected/untracked photo object blocks the clean-pair candidate.
+        bad_photo = restored_photos / snapshot[5][0]
+        bad_photo.write_bytes(snapshot[5][1])
+        command(*CUTOVER, "prepare", *args, "--contract-test", env=cutover_env, code=2)
+        bad_photo.unlink()
+        proof = command(*CUTOVER, "prepare", *args, "--contract-test", env=cutover_env).encode()
+        assert json.loads(proof)["targets_verified_absent"] == 2 and pending.exists()
+        key = Ed25519PrivateKey.generate()
+        signature, pub = folder / "lab-approval.sig", runtime / "recovery-approval.pub"
+        approval = ("--approval", signature)
+        pub.write_bytes(
+            key.public_key().public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+            )
+        )
+        signature.write_bytes(key.sign(b"wrong candidate"))
+        command(*CUTOVER, "apply", *args, "--contract-test", *approval, env=cutover_env, code=2)
+        assert pending.is_file()
+        signature.write_bytes(key.sign(proof))
+        assert (
+            command(
+                *CUTOVER, "apply", *args, "--contract-test", *approval, env=cutover_env
+            ).encode()
+            == proof
+        )
+        assert not pending.exists() and len(list(runtime.glob("recovery-approved-*"))) == 1
+        assert not (runtime / "gateway" / "ready").exists()
+        export_db = env["LEDGER_EXPORT_DATABASE_URL"].replace("/calorie_app", "/" + CLEAN_DB)
+        command(*EXPORT, env=cutover_env | {"LEDGER_EXPORT_DATABASE_URL": export_db})
+
+        _, _, settings, control, targets, _ = snapshot
+        # Return through fresh login and the ordinary API, after the signed synthetic handoff.
+        auth = Auth(ISSUER, keycloak_tls)
+        login = auth.start("auth")
+        callback = auth.request(
+            login["action"],
+            {"username": control["lab_username"], "password": control["lab_password"]},
+        )
+        code, tokens = auth.tokens(callback)
+        assert code == 200
+        headers = {"Authorization": "Bearer " + tokens["access_token"]}
+        with TestClient(create_app(restored_api_settings(settings, CLEAN_DB))) as api:
+            account = bootstrap(api, headers).raise_for_status().json()
+            write_diary(api, headers, account)
+            assert (
+                api.get("/api/v1/sync/pull", headers=headers).raise_for_status().json()["entities"]
+            )
+            for _, deleted in targets:
+                old_header = {"Authorization": "Bearer " + deleted["access_token"]}
+                assert bootstrap(api, old_header).status_code in (401, 403)
+                revoked = Auth(ISSUER, keycloak_tls)
+                form = revoked.start("auth")
+                denied = revoked.request(
+                    form["action"],
+                    {
+                        "username": deleted["lab_username"],
+                        "password": deleted["lab_password"],
+                    },
+                )
+                assert isinstance(denied, dict) and denied["step"] == "login"
+    print(
+        "PASS clean pair and signed cutover; deleted identities denied; control writes and reads",
+        flush=True,
+    )
+
+
+@contextmanager
+def running_receiver(receiver, options, env):
+    with subprocess.Popen(
+        [sys.executable, RECEIVER, "serve", "--settings", receiver], env=env
+    ) as server:
+        try:
+            with httpx.Client(
+                verify=ssl.create_default_context(cafile=options["LEDGER_RECEIVER_CA"]),
+                trust_env=False,
+                timeout=3,
+            ) as client:
+                for _ in range(50):
+                    try:
+                        assert client.post(options["LEDGER_RECEIVER_URL"]).status_code == 401
+                        break
+                    except httpx.TransportError:
+                        time.sleep(0.2)
+                else:
+                    raise RuntimeError("receiver did not start")
+            yield
+        finally:
+            server.terminate()
+            server.wait(timeout=10)
+
+
 def main(folder):
     for service, port in (("postgres", 35473), ("proxy", 35474), ("mailpit", 35476)):
         container = f"calorie-etap1-deletion-lab-{service}-1"
@@ -515,6 +853,7 @@ def main(folder):
         "PGDATABASE": "calorie_app",
         "PGUSER": "postgres",
         "PGPASSWORD": "synthetic-admin",
+        "DELETION_INTAKE_DATABASE_URL": f"postgresql+psycopg://calorie_app_migrator:synthetic-migrator@{DB_HOST}/calorie_app",
     }
     for role in ("operator", "exporter"):
         password = secrets.token_hex(24)
@@ -569,28 +908,26 @@ def main(folder):
     command(*init_args, "--ack-key-file", source_key, env=env, code=2)
     receiver, options = receiver_files(folder, pin)
     command(RECEIVER, "init", "--settings", receiver, env=env)
-    with subprocess.Popen(
-        [sys.executable, RECEIVER, "serve", "--settings", receiver], env=env
-    ) as server:
-        try:
-            with httpx.Client(
-                verify=ssl.create_default_context(cafile=options["LEDGER_RECEIVER_CA"]),
-                trust_env=False,
-                timeout=3,
-            ) as client:
-                for _ in range(50):
-                    try:
-                        assert client.post(options["LEDGER_RECEIVER_URL"]).status_code == 401
-                        break
-                    except httpx.TransportError:
-                        time.sleep(0.2)
-                else:
-                    raise RuntimeError("receiver did not start")
-            snapshot = exercise(env, options, keycloak_tls)
-        finally:
-            server.terminate()
-            server.wait(timeout=10)
-    exercise_restore(folder, receiver, pin, env, snapshot)
+    photos = folder / "photos"
+    photos.mkdir(mode=0o700)
+    if os.name == "nt":
+        subprocess.run(
+            [
+                "icacls",
+                photos,
+                "/inheritance:r",
+                "/grant:r",
+                f"*{_Windows().sid}:(OI)(CI)F",
+                "*S-1-5-18:(OI)(CI)F",
+                "*S-1-5-32-544:(OI)(CI)F",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(["icacls", photos, "/remove", "*S-1-3-4"], check=True, capture_output=True)
+    with running_receiver(receiver, options, env):
+        snapshot = exercise(env, options, keycloak_tls, photos)
+    exercise_cutover(folder, receiver, pin, env, photos, keycloak_tls, snapshot)
 
 
 if __name__ == "__main__":
