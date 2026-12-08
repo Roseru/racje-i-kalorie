@@ -1,6 +1,7 @@
 package pl.roseru.kalorie.session
 
 import android.net.Uri
+import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
@@ -28,6 +29,8 @@ data class NativeAuthPrompt(
     val message: String? = null,
     val registrationEmail: String? = null,
     val codeDelivery: Int = 0,
+    val resendAvailableAt: Long = 0,
+    val localMailHint: String? = null,
 )
 
 internal val nativeRegistrationUsername = Regex("[A-Za-z0-9][A-Za-z0-9._-]{2,31}")
@@ -44,6 +47,7 @@ internal class NativeAuthFlow(
     private var challenge: Challenge? = null
     private var registrationEmail: String? = null
     private var codeDelivery = 0
+    private var resendAvailableAt = 0L
 
     private class Challenge(val step: NativeAuthStep, val action: URI, val email: String?)
 
@@ -80,11 +84,11 @@ internal class NativeAuthFlow(
                 require(it.length in 1..254)
                 form.add("email", it)
             }
-            NativeAuthStep.EMAIL_CODE -> if (values.isEmpty()) {
-                requestedEmail = checkNotNull(registrationEmail)
-                form.add("email", requestedEmail)
-            } else {
-                field("code", 8)
+            NativeAuthStep.EMAIL_CODE -> if (values.containsKey("code")) field("code", 8) else {
+                requestedEmail = (values["email"] ?: checkNotNull(registrationEmail)).also {
+                    require(it.length in 1..254)
+                    form.add("email", it)
+                }
             }
             NativeAuthStep.REGISTER -> {
                 form.add("email", checkNotNull(current.email))
@@ -103,10 +107,18 @@ internal class NativeAuthFlow(
             if (result !is Result.Prompt) return result
             val prompt = result.value
             if (requestedEmail != null) {
-                registrationEmail = requestedEmail
-                if (prompt.step == NativeAuthStep.EMAIL_CODE && prompt.message == null) codeDelivery++
+                if (prompt.step == NativeAuthStep.EMAIL || prompt.message == null) registrationEmail = requestedEmail
+                if (prompt.step == NativeAuthStep.EMAIL_CODE && prompt.message == null) {
+                    codeDelivery++
+                    resendAvailableAt = SystemClock.elapsedRealtime() + 60_000
+                }
             }
-            return Result.Prompt(prompt.copy(registrationEmail = registrationEmail, codeDelivery = codeDelivery))
+            return Result.Prompt(prompt.copy(
+                registrationEmail = registrationEmail,
+                codeDelivery = codeDelivery,
+                resendAvailableAt = resendAvailableAt,
+                localMailHint = if (prompt.step == NativeAuthStep.EMAIL_CODE) localRegistrationMailHint(issuerUri) else null,
+            ))
         } finally {
             bytes.fill(0)
         }
