@@ -1,5 +1,6 @@
 services:
   postgres:
+    networks: [data, test_runner]
     ports:
       - "127.0.0.1::5432"
   keycloak:
@@ -16,3 +17,5 @@ services:
     networks: [edge]
     ports:
       - "127.0.0.1:39480:8025"
+networks:
+  test_runner:
