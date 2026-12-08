@@ -29,7 +29,9 @@ jobs:
           java-version: '21'
           cache: gradle
       - name: Install Android SDK 35
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        uses: android-actions/setup-android@138b5fb1cf087fdb4c5f3c621466fe304d0cf2e3 # v4.0.3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
       - name: Run unit tests, Android lint and build the debug APK
         working-directory: android
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug

@@ -155,7 +155,7 @@ def main():
     ):
         parser.error("Podaj poprawny run, repozytorium, pełny SHA oraz adresy hosta.")
 
-    token = os.environ.get("GITHUB_TOKEN") or getpass.getpass("GitHub token z Actions: read: ")
+    token = os.environ.pop("GITHUB_TOKEN", "") or getpass.getpass("Token GitHub Actions (odczyt): ")
     if not token:
         parser.error("Podaj token GitHub z prawem odczytu Actions dla repozytorium.")
     try:
