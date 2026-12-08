@@ -57,6 +57,8 @@ services:
       <<: *ai
       DATABASE_URL: postgresql+psycopg://calorie_app_api:${APP_API_PASSWORD}@postgres/calorie_app
       CATALOG_PAGE_TOKEN_SECRET: ${CATALOG_PAGE_TOKEN_SECRET:?Set a 64-digit lowercase hex secret}
+      PUBLIC_SUPPORT_EMAIL: ${PUBLIC_SUPPORT_EMAIL:-}
+      PUBLIC_OPERATOR_NAME: ${PUBLIC_OPERATOR_NAME:-}
       OIDC_ISSUER: https://${PUBLIC_HOST:?Set the public DNS hostname}/realms/kalorie
       OIDC_JWKS_URL: https://${PUBLIC_HOST}/realms/kalorie/protocol/openid-connect/certs
     networks: [edge, data]

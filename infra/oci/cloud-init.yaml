@@ -5,6 +5,7 @@ packages:
   - docker-compose-v2
   - unzip
   - curl
+  - restic
   - iptables-persistent
 runcmd:
   - [systemctl, enable, --now, docker]

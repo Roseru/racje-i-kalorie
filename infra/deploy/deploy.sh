@@ -7,44 +7,41 @@ if [[ $# != 3 ]]; then
   exit 2
 fi
 
-runtime_env="$(realpath -e "$1")"
-export PUBLIC_HOST="$2"
 expected="$3"
-[[ "$PUBLIC_HOST" =~ ^([a-z0-9][a-z0-9-]*\.)+[a-z][a-z0-9-]+$ && ${#PUBLIC_HOST} -le 253 ]]
-[[ "$expected" =~ ^[0-9a-f]{40}$ ]]
-
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-sha256sum --check SHA256SUMS
-export CALORIE_RELEASE
-CALORIE_RELEASE="$(cat REVISION)"
-[[ "$CALORIE_RELEASE" == "$expected" ]] || { echo "Bundle is for a different commit" >&2; exit 1; }
-export CALORIE_PLATFORM=linux/arm64
-case "$(docker info --format '{{.OSType}}/{{.Architecture}}')" in
-  linux/aarch64|linux/arm64) ;;
-  *) echo "This bundle requires a Linux ARM64 Docker host" >&2; exit 1 ;;
-esac
-
-state="$(dirname "$runtime_env")"
-exec 9>"$state/deploy.lock"
-flock -n 9 || { echo "Another deployment holds the lock" >&2; exit 1; }
-compose=(docker compose --env-file "$runtime_env" --project-name calorie-public -f infra/deploy/compose.yaml)
-live="$("${compose[@]}" config --format json | python3 -c \
-  'import json,sys; print(json.load(sys.stdin)["services"]["api"]["environment"]["AI_OPENAI_LIVE_ENABLED"])')"
-docker load --input images.tar.gz
-for image in "calorie-backend:$CALORIE_RELEASE" "calorie-keycloak:$CALORIE_RELEASE"; do
-  [[ "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$image")" == "$CALORIE_PLATFORM" ]]
-  [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$expected" ]]
-done
+source infra/deploy/state.sh
+configure_state "$1" "$2" calorie-public
+use_bundle "$expected"
+lock_state
+if [[ -e "$state/recovery-pending" ]]; then
+  echo "This restored target requires recovery review before public services can start." >&2
+  exit 1
+fi
+pending="$state/deploying-revision"
+if [[ -e "$pending" && "$(cat "$pending")" != "$CALORIE_RELEASE" ]]; then
+  echo "A different deployment is incomplete. Resume it or recover before changing revision." >&2
+  exit 1
+fi
+live="$("${compose[@]}" config --format json | python3 infra/deploy/preflight.py)"
+load_images
 
 "${compose[@]}" up -d --wait --wait-timeout 120 postgres
 if [[ -n "$("${compose[@]}" ps --all -q api)" ]]; then
-  # Quiesce application-owned DB writers and preserve both PostgreSQL databases before migration.
+  if [[ ! -e "$pending" ]]; then
+    previous="$(cat "$state/current-revision")"
+    [[ "$previous" =~ ^[0-9a-f]{40}$ ]]
+    running_writers
+    trap resume_writers EXIT
+  fi
   "${compose[@]}" --profile ai stop worker api keycloak
-  mkdir -p "$state/backups"
-  backup="$state/backups/$(date -u +%Y%m%dT%H%M%SZ)-$CALORIE_RELEASE.sql.gz"
-  "${compose[@]}" exec -T postgres pg_dumpall -U postgres | gzip -1 > "$backup.partial"
-  mv "$backup.partial" "$backup"
+  if [[ ! -e "$pending" ]]; then
+    # Keep the original backup if the same deployment must be retried.
+    snapshot_state "$previous" "$state/backups"
+    trap - EXIT
+  fi
 fi
+printf '%s\n' "$CALORIE_RELEASE" > "$pending.pending"
+mv -T -- "$pending.pending" "$pending"
 "${compose[@]}" run --rm --no-deps migrate
 "${compose[@]}" run --rm --no-deps migrate python -m calorie_app.modules.catalog.cli \
   import --input /seed/base-pl.1.json.gz.bin
@@ -55,6 +52,8 @@ retry=(curl --fail --silent --show-error --retry 20 --retry-delay 3 --retry-all-
 origin="https://$PUBLIC_HOST"
 "${retry[@]}" "$origin/health/live"
 "${retry[@]}" "$origin/health/ready"
+"${retry[@]}" -o /dev/null "$origin/api/v1/privacy"
+"${retry[@]}" -o /dev/null "$origin/api/v1/account-deletion"
 "${retry[@]}" "$origin/realms/kalorie/.well-known/openid-configuration" \
   | python3 -c 'import json,sys; assert json.load(sys.stdin)["issuer"] == sys.argv[1]' "$origin/realms/kalorie"
 
@@ -62,5 +61,9 @@ if [[ "$live" == true ]]; then
   "${compose[@]}" run --rm --no-deps worker python -m calorie_app.worker --sweep-only --once
   "${compose[@]}" --profile ai up -d --wait worker
 fi
-printf '%s\n' "$CALORIE_RELEASE" > "$state/current-revision"
+printf '%s\n' "$CALORIE_RELEASE" > "$state/current-revision.pending"
+mv -T -- "$state/current-revision.pending" "$state/current-revision"
+pwd -P > "$state/current-release-directory.pending"
+mv -T -- "$state/current-release-directory.pending" "$state/current-release-directory"
+rm -f -- "$pending"
 printf '\nVerified release %s at %s\n' "$CALORIE_RELEASE" "$origin"

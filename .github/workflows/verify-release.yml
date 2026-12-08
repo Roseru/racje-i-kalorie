@@ -28,13 +28,13 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: gradle
-      - name: Install Android SDK 35
+      - name: Install Android SDK 36
         uses: android-actions/setup-android@138b5fb1cf087fdb4c5f3c621466fe304d0cf2e3 # v4.0.3
         with:
-          packages: 'platforms;android-35 build-tools;35.0.0'
+          packages: 'platforms;android-36 build-tools;35.0.0'
       - name: Run unit tests, Android lint and build the debug APK
         working-directory: android
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+        run: bash ../.github/ci/android-gradle.sh :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-debug-${{ github.sha }}
@@ -58,6 +58,10 @@ jobs:
         run: |
           uv sync --locked --python 3.13
           uv run --locked python -m pytest
+      - name: Install Restic for the recovery rehearsal
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends restic
       - name: Build ARM64 images and smoke-test the deployment
         run: bash .github/ci/verify-images.sh
       - name: Store the verified deployment bundle

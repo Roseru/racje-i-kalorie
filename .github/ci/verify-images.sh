@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 export CALORIE_RELEASE="${GITHUB_SHA:-$(git rev-parse HEAD)}"
-export CALORIE_PLATFORM=linux/arm64
+export CALORIE_PLATFORM="${CALORIE_SMOKE_PLATFORM:-linux/arm64}"
 export PUBLIC_HOST=calorie.test
 export POSTGRES_PASSWORD=ci-postgres
 export APP_MIGRATOR_PASSWORD=ci-migrator
@@ -16,14 +16,21 @@ export CALORIE_SMTP_HOST=localhost
 export CALORIE_SMTP_FROM=ci@example.invalid
 export CALORIE_SMTP_AUTH=false
 export CALORIE_SMTP_STARTTLS=false
+export PUBLIC_SUPPORT_EMAIL=ci@example.invalid
+export PUBLIC_OPERATOR_NAME='Release smoke test'
 export CATALOG_PAGE_TOKEN_SECRET
 CATALOG_PAGE_TOKEN_SECRET="$(printf '%064d' 1)"
 
-work="$(mktemp -d)"
+work="$(mktemp -d "${CALORIE_SMOKE_WORK_ROOT:-/tmp}/calorie.XXXXXXXX")"
+run_token="$(basename "$work" | tr '[:upper:]' '[:lower:]' | tr -cd '[:alnum:]')"
+source_project="calorie-rehearsal-release-$run_token"
+restore_project="calorie-rehearsal-restore-$run_token"
 export CALORIE_SMOKE_CADDYFILE="$work/Caddyfile"
 sed '1a\	tls internal' infra/deploy/Caddyfile > "$CALORIE_SMOKE_CADDYFILE"
 chmod 644 "$CALORIE_SMOKE_CADDYFILE"
-compose=(docker compose --env-file /dev/null --project-name calorie-release-check
+compose=(docker compose --env-file /dev/null --project-name "$source_project"
+  -f infra/deploy/compose.yaml -f .github/ci/smoke-compose.yaml)
+restored=(docker compose --env-file /dev/null --project-name "$restore_project"
   -f infra/deploy/compose.yaml -f .github/ci/smoke-compose.yaml)
 
 cleanup() {
@@ -31,10 +38,16 @@ cleanup() {
   if (( status != 0 )); then
     "${compose[@]}" ps --all
     "${compose[@]}" logs --tail 80
+    "${restored[@]}" ps --all
+    "${restored[@]}" logs --tail 80
   fi
+  if [[ -n "${CALORIE_SMOKE_PROBE_CONTAINER:-}" ]]; then
+    docker network disconnect "${source_project}_edge" "$CALORIE_SMOKE_PROBE_CONTAINER" || true
+    docker network disconnect "${restore_project}_edge" "$CALORIE_SMOKE_PROBE_CONTAINER" || true
+  fi
+  "${restored[@]}" down -v
   "${compose[@]}" down -v
-  rm -f "$work/Caddyfile" "$work/ca.crt" "$work/discovery.json" "$work/jwks.json"
-  rmdir "$work"
+  rm -rf -- "$work"
 }
 trap cleanup EXIT
 
@@ -65,16 +78,34 @@ counts="$("${compose[@]}" exec -T postgres psql --no-psqlrc -U postgres -d calor
   "SELECT (SELECT count(*) FROM app.offline_package_products), (SELECT count(*) FROM app.offline_package_rations)")"
 [[ "$counts" == '111|24' ]]
 printf 'Catalog verified: %s products/rations\n' "$counts"
+schema="$("${compose[@]}" exec -T postgres psql --no-psqlrc -U postgres -d calorie_app -Atqc \
+  "SELECT version_num FROM app.alembic_version")"
+[[ -n "$schema" ]]
+printf 'Backend schema deployed: %s\n' "$schema"
 "${compose[@]}" up -d --wait --wait-timeout 180 api keycloak proxy
-"${compose[@]}" cp proxy:/data/caddy/pki/authorities/local/root.crt "$work/ca.crt"
+https_client() {
+  local project="$1" proxy="$2"
+  local address=127.0.0.1 port="${CALORIE_SMOKE_PORT:-39443}"
+  if [[ -n "${CALORIE_SMOKE_PROBE_CONTAINER:-}" ]]; then
+    docker network connect "${project}_edge" "$CALORIE_SMOKE_PROBE_CONTAINER"
+    address="$(docker inspect -f "{{(index .NetworkSettings.Networks \"${project}_edge\").IPAddress}}" "$proxy")"
+    port=443
+  fi
+  http=(curl --silent --show-error --noproxy '*' --cacert "$work/ca.crt"
+    --connect-to "$PUBLIC_HOST:443:$address:$port" --connect-timeout 5 --max-time 10)
+}
 
-http=(curl --silent --show-error --noproxy '*' --cacert "$work/ca.crt"
-  --connect-to "$PUBLIC_HOST:443:127.0.0.1:39443" --connect-timeout 5 --max-time 10)
+verify_https() {
+  "$@" cp proxy:/data/caddy/pki/authorities/local/root.crt "$work/ca.crt"
+  "${http[@]}" --fail --retry 5 --retry-connrefused "$origin/health/live"
+  "${http[@]}" --fail "$origin/health/ready"
+  "${http[@]}" --fail "$origin/realms/kalorie/.well-known/openid-configuration" > "$work/discovery.json"
+  "${http[@]}" --fail "$origin/realms/kalorie/protocol/openid-connect/certs" > "$work/jwks.json"
+}
+
 origin="https://$PUBLIC_HOST"
-"${http[@]}" --fail --retry 5 --retry-connrefused "$origin/health/live"
-"${http[@]}" --fail "$origin/health/ready"
-"${http[@]}" --fail "$origin/realms/kalorie/.well-known/openid-configuration" > "$work/discovery.json"
-"${http[@]}" --fail "$origin/realms/kalorie/protocol/openid-connect/certs" > "$work/jwks.json"
+https_client "$source_project" "$("${compose[@]}" ps -q proxy)"
+verify_https "${compose[@]}"
 python3 - "$work" "$origin" <<'PY'
 import json
 import sys
@@ -91,16 +122,20 @@ assert any(key["kty"] == "RSA" and key.get("alg") == "RS256" for key in keys)
 PY
 [[ "$("${http[@]}" -o /dev/null -w '%{http_code}' -X POST "$origin/api/v1/me/bootstrap")" == 401 ]]
 
+source infra/deploy/state.sh
+source .github/ci/verify-restore.sh
+
 if [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch || "${GITHUB_EVENT_NAME:-}" == push ]]; then
+  [[ "$CALORIE_PLATFORM" == linux/arm64 ]]
   mkdir -p release/infra/local
   mkdir release/infra/deploy
   catalog=android/app/src/main/assets/catalog/mre2026/base-pl.1.json.gz.bin
   mkdir -p "release/$(dirname "$catalog")"
   cp "$catalog" "release/$catalog"
-  cp infra/deploy/{compose.yaml,Caddyfile,deploy.sh,.env.example} release/infra/deploy/
+  cp infra/deploy/{compose.yaml,compose.restore.yaml,Caddyfile,deploy.sh,state.sh,backup.sh,restore.sh,preflight.py,offsite.sh,restic_receipt.py,.env.example} release/infra/deploy/
   cp infra/local/{init-db.sh,provision_ai_worker.py,provision_deletion_operator.py} release/infra/local/
   printf '%s\n' "$CALORIE_RELEASE" > release/REVISION
   docker save "calorie-backend:$CALORIE_RELEASE" "calorie-keycloak:$CALORIE_RELEASE" \
     | gzip -1 > release/images.tar.gz
-  (cd release && sha256sum REVISION images.tar.gz "$catalog" infra/deploy/{compose.yaml,Caddyfile,deploy.sh,.env.example} infra/local/* > SHA256SUMS)
+  (cd release && sha256sum REVISION images.tar.gz "$catalog" infra/deploy/* infra/deploy/.env.example infra/local/* > SHA256SUMS)
 fi

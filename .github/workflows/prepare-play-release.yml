@@ -1,0 +1,110 @@
+name: Prepare signed Play release draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit SHA approved for this candidate
+        required: true
+        type: string
+      backend_run:
+        description: Successful Verify Android and ARM64 backend run ID for this branch and SHA
+        required: true
+        type: string
+      version_name:
+        description: Public version name, such as 0.9.1
+        required: true
+        type: string
+      version_code:
+        description: New Google Play versionCode
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-play-release
+  cancel-in-progress: false
+
+jobs:
+  signed-draft:
+    runs-on: ubuntu-24.04
+    environment: google-play-release
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: write
+    env:
+      ORG_GRADLE_PROJECT_CALORIE_API_BASE_URL: ${{ vars.CALORIE_API_BASE_URL }}
+      ORG_GRADLE_PROJECT_CALORIE_OIDC_ISSUER: ${{ vars.CALORIE_OIDC_ISSUER }}
+      ORG_GRADLE_PROJECT_CALORIE_VERSION_CODE: ${{ inputs.version_code }}
+      ORG_GRADLE_PROJECT_CALORIE_VERSION_NAME: ${{ inputs.version_name }}
+      CALORIE_UPLOAD_CERT_SHA256: ${{ vars.CALORIE_UPLOAD_CERT_SHA256 }}
+      APPROVED_REVISION: ${{ inputs.revision }}
+      BACKEND_RUN: ${{ inputs.backend_run }}
+    steps:
+      - name: Verify the selected release revision
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_TYPE" == branch && "$APPROVED_REVISION" == "$GITHUB_SHA" ]]
+          [[ "$BACKEND_RUN" =~ ^[1-9][0-9]*$ ]]
+          [[ "$ORG_GRADLE_PROJECT_CALORIE_VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$ORG_GRADLE_PROJECT_CALORIE_VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: android-actions/setup-android@138b5fb1cf087fdb4c5f3c621466fe304d0cf2e3 # v4.0.3
+        with:
+          packages: 'platforms;android-36 build-tools;35.0.0'
+      - name: Build and verify the upload-signed Android App Bundle
+        working-directory: android
+        env:
+          CALORIE_UPLOAD_STORE_BASE64: ${{ secrets.CALORIE_UPLOAD_STORE_BASE64 }}
+          CALORIE_UPLOAD_STORE_PASSWORD: ${{ secrets.CALORIE_UPLOAD_STORE_PASSWORD }}
+          CALORIE_UPLOAD_KEY_ALIAS: ${{ secrets.CALORIE_UPLOAD_KEY_ALIAS }}
+          CALORIE_UPLOAD_KEY_PASSWORD: ${{ secrets.CALORIE_UPLOAD_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export CALORIE_UPLOAD_STORE_FILE
+          CALORIE_UPLOAD_STORE_FILE="$(mktemp "$RUNNER_TEMP/calorie-upload.XXXXXXXX")"
+          trap 'rm -f -- "$CALORIE_UPLOAD_STORE_FILE"' EXIT
+          [[ -n "$CALORIE_UPLOAD_STORE_BASE64" ]]
+          printf '%s' "$CALORIE_UPLOAD_STORE_BASE64" | base64 --decode > "$CALORIE_UPLOAD_STORE_FILE"
+          unset CALORIE_UPLOAD_STORE_BASE64
+          bash ../.github/ci/android-gradle.sh :app:bundleRelease
+          bundle=app/build/outputs/bundle/release/app-release.aab
+          expected="${CALORIE_UPLOAD_CERT_SHA256//:/}"
+          [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]]
+          jarsigner -J-Duser.language=en -verify "$bundle" > "$RUNNER_TEMP/calorie-signature.log"
+          grep -Fxq 'jar verified.' "$RUNNER_TEMP/calorie-signature.log"
+          actual="$(keytool -J-Duser.language=en -printcert -jarfile "$bundle" |
+            awk '/SHA256:/{gsub(/:/, "", $2); print $2}')"
+          [[ "${actual^^}" == "${expected^^}" ]]
+          mkdir "$RUNNER_TEMP/candidate"
+          cp "$bundle" "$RUNNER_TEMP/candidate/Racje-i-Kalorie.aab"
+      - name: Assemble verified release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          python3 .github/ci/prepare-release.py "$RUNNER_TEMP/candidate"
+      - name: Create the unpublished GitHub release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          gh release create "v$VERSION_NAME" --draft --target "$GITHUB_SHA" \
+            --title "Racje i Kalorie $VERSION_NAME (Play $VERSION_CODE)" \
+            --notes "Android App Bundle for Play and verified ARM64 backend. Exact SHA and provenance are in RELEASE.json." \
+            "$RUNNER_TEMP"/candidate/*
