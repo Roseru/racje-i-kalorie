@@ -1,5 +1,13 @@
 pluginManagement {
     repositories {
+        exclusiveContent {
+            forRepository {
+                maven("https://maven-central.storage-download.googleapis.com/maven2/") {
+                    name = "GoogleCloudMavenCentralKsp"
+                }
+            }
+            filter { includeGroup("com.google.devtools.ksp") }
+        }
         mavenCentral()
         google()
         gradlePluginPortal()
@@ -13,6 +21,14 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        exclusiveContent {
+            forRepository {
+                maven("https://maven-central.storage-download.googleapis.com/maven2/") {
+                    name = "GoogleCloudMavenCentralKsp"
+                }
+            }
+            filter { includeGroup("com.google.devtools.ksp") }
+        }
         mavenCentral()
         google()
     }

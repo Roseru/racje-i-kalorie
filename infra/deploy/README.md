@@ -15,19 +15,41 @@ Workflow `Verify Android and ARM64 backend` uruchamia Gradle na JDK 21, testy Py
 1. Przed buildem APK dla tej instancji ustaw w zmiennych repozytorium GitHub Actions `CALORIE_API_BASE_URL=https://HOST/api/v1` i `CALORIE_OIDC_ISSUER=https://HOST/realms/kalorie`.
 2. Wypchnij zatwierdzony commit na gałąź tego repozytorium lub uruchom workflow ręcznie. Po przejściu obu jobów zapisz numer uruchomienia, nazwę gałęzi i pełny SHA commita. APK debug dla testów i demonstracji znajduje się w artefakcie `android-debug-COMMIT` tego samego uruchomienia.
 3. Na VM utwórz z prawami 600 plik `~/calorie/state/runtime.env` na podstawie [szablonu](.env.example) i uzupełnij go według sekcji poniżej. Poświadczenia serwera pozostają na VM.
-4. Potwierdź fingerprint klucza hosta z konsoli OCI i wpisz odpowiadający mu klucz do pliku `known_hosts` operatora. Na komputerze operatora użyj Pythona 3.10+ i OpenSSH. Skrypt poprosi o token GitHub z prawem odczytu Actions dla repozytorium, chyba że podasz go w `GITHUB_TOKEN`.
+4. Potwierdź fingerprint klucza hosta z konsoli OCI i wpisz odpowiadający mu klucz do pliku `known_hosts` operatora. Na komputerze operatora użyj Pythona 3.10+ i OpenSSH. Dla archiwum pobieranego z CI skrypt poprosi o token GitHub z prawem odczytu Actions, chyba że podasz go w `GITHUB_TOKEN`.
 
 ```powershell
 python infra/deploy/promote.py --run $run --branch dev/prezentacja-serwer-logowanie --sha $sha --ssh-target "ubuntu@$ip" --identity $key --known-hosts $knownHosts --public-host $publicHost
 ```
 
-Polecenie weryfikuje pomyślne wykonanie właściwego workflow dla danego repozytorium, gałęzi oraz SHA. Pobiera wyłącznie wskazane wydanie ARM64, sprawdza jego SHA256 z GitHub, przesyła do nowego katalogu wydania i uruchamia migracje oraz wdrożenie po SSH. Na koniec weryfikuje publiczny HTTPS z komputera operatora. Port SSH może pozostać ograniczony do tego komputera.
+Polecenie weryfikuje pomyślne wykonanie właściwego workflow dla danego repozytorium, gałęzi oraz SHA. Pobiera wyłącznie wskazane wydanie ARM64, sprawdza jego SHA256 z GitHub, przesyła do nowego katalogu wydania i uruchamia migracje oraz wdrożenie po SSH. Sprawdza publiczny HTTPS z komputera operatora przy zamkniętej bramie, otwiera ruch dla tej kandydatury i potwierdza issuer. W razie błędu próbuje ponownie zamknąć ruch dla tej samej rewizji pod blokadą. Port SSH może pozostać ograniczony do komputera operatora.
 
 GitHub dostarcza standardowe runnery ARM64. W prywatnym repozytorium sprawdź dostępny przydział minut i przestrzeni przed wykonaniem ręcznych buildów. [Rozliczanie GitHub Actions](https://docs.github.com/en/actions/concepts/billing-and-usage)
 
+### Kandydat do Google Play i zachowany pakiet ARM64
+
+Właściciel tworzy środowisko GitHub `google-play-release`, ustawia uprawnionych recenzentów i ogranicza gałęzie do zatwierdzonych gałęzi wydania. W tym środowisku ustawia publiczne `CALORIE_API_BASE_URL`, `CALORIE_OIDC_ISSUER` i fingerprint SHA-256 certyfikatu wysyłania `CALORIE_UPLOAD_CERT_SHA256` zgodny z Play Console. Właściciel dodaje jako sekrety `CALORIE_UPLOAD_STORE_BASE64`, `CALORIE_UPLOAD_STORE_PASSWORD`, `CALORIE_UPLOAD_KEY_ALIAS` i `CALORIE_UPLOAD_KEY_PASSWORD`. Pierwszy sekret to plik klucza wysyłania zakodowany w Base64. Klucz podpisujący aplikację pozostaje pod kontrolą Play App Signing. [Podpisywanie aplikacji Android](https://developer.android.com/studio/publish/app-signing)
+
+Po przeglądzie commita i zielonym przebiegu CI uruchom ręcznie `Prepare signed Play release draft` dla tej gałęzi. Podaj pełne SHA, identyfikator przebiegu z adresem `/actions/runs/ID`, wersję w formacie `0.9.1` i wolny wyższy `versionCode` z Play Console. Po akceptacji środowiska workflow zweryfikuje certyfikat w AAB i powiąże go z zachowanym pakietem ARM64 z tego samego commita. Szkic GitHub Release zawiera AAB, ZIP, `RELEASE.json` i `SHA256SUMS`. Sprawdź manifest przed wdrożeniem i zachowaj dane wydania w kontrolowanym miejscu. Publikacja w Play oraz decyzja o publicznym udostępnieniu plików GitHub należą do właściciela.
+
+GitHub udostępnia ręczne uruchamianie po dodaniu pliku `prepare-play-release.yml` do domyślnej gałęzi. Do tego czasu push gałęzi kandydata i PR uruchamiają zwykłą weryfikację CI. [Ręczne uruchamianie workflow](https://docs.github.com/en/actions/managing-workflow-runs/manually-running-a-workflow)
+
+Dla zachowanego archiwum pobierz SHA ZIP z zatwierdzonego `SHA256SUMS` i użyj tej samej promocji po SSH. Ta ścieżka pozostaje dostępna po wygaśnięciu artefaktu CI.
+
+```powershell
+python infra/deploy/promote.py --bundle $archive --bundle-sha256 $archiveSha256 --sha $sha --ssh-target "ubuntu@$ip" --identity $key --known-hosts $knownHosts --public-host $publicHost
+```
+
+W nowych archiwach znajduje się też `infra/deploy/promote.py`. Pakiet zawiera obrazy ARM64 backendu, Keycloak, PostgreSQL i Caddy. Na przygotowanym hoście można wdrożyć go ręcznie bez GitHub Actions i bez pobierania obrazów z rejestru. Dostęp do DNS, HTTPS dla certyfikatu, SMTP oraz usług kopii zależy od konfiguracji hosta. Pakiety sprzed dołączenia obrazów bazowych zachowują poprzedni tryb pobierania PostgreSQL i Caddy.
+
+Przed samodzielnymi poleceniami Compose z katalogu wydania wykonaj `source infra/deploy/state.sh` oraz `use_bundle "$revision"`. Te polecenia sprawdzają archiwum i ustawiają te same lokalne nazwy obrazów, których używają wdrożenie i odtworzenie.
+
 ## 3. Uruchom HTTPS, OIDC i bazę
 
-Trzymaj `runtime.env` we wspólnym katalogu aplikacji poza katalogami wydań. Każde z pięciu haseł PostgreSQL oraz `CATALOG_PAGE_TOKEN_SECRET` wygeneruj osobnym `openssl rand -hex 32`. Ustaw osobny bootstrap admin dla Keycloak. Po pierwszym starcie utwórz w Keycloak właściwe konto operatorskie, sprawdź dostęp i usuń konto bootstrap. Import realmu wymaga składniowo poprawnego adresu w `CALORIE_SMTP_FROM`. Dla natywnej rejestracji, zmiany hasła i kodów e-mail ustaw `CALORIE_SMTP_*` według parametrów aktywnego nadawcy, zwykle uwierzytelniony SMTP 587 z STARTTLS. Keycloak wczyta wartości SMTP przy pierwszym imporcie realmu. Na kolejnych wdrożeniach zmiany SMTP wprowadź w konfiguracji istniejącego realmu w konsoli. [Start w kontenerze](https://www.keycloak.org/server/containers), [Ograniczenia SMTP OCI](https://docs.oracle.com/en-us/iaas/Content/Network/Troubleshoot/vcn_troubleshooting.htm)
+Trzymaj `runtime.env` we wspólnym katalogu aplikacji poza katalogami wydań. Każde z pięciu haseł PostgreSQL oraz `CATALOG_PAGE_TOKEN_SECRET` wygeneruj osobnym `openssl rand -hex 32`. Ustaw `PUBLIC_OPERATOR_NAME` oraz działającą skrzynkę `PUBLIC_SUPPORT_EMAIL` dla stron prywatności i usuwania konta. Ustaw osobny bootstrap admin dla Keycloak. Po pierwszym starcie utwórz w Keycloak właściwe konto operatorskie, sprawdź dostęp i usuń konto bootstrap.
+
+Przed wdrożeniem publicznym ustaw w `CALORIE_SMTP_*` aktywnego nadawcę, uwierzytelnianie i tryb szyfrowania dostawcy. Typowe konfiguracje używają STARTTLS na porcie 587 albo TLS na porcie 465. Dodaj do DNS wpisy wymagane przez dostawcę i sprawdź wychodzący ruch z hosta. Keycloak wczyta konfigurację SMTP przy pierwszym imporcie realmu. W istniejącym realmie aktualizuj też konfigurację w konsoli Keycloak. Przetestuj wysłanie kodu rejestracji i linku odzyskiwania hasła na uprawnione skrzynki. [Start w kontenerze](https://www.keycloak.org/server/containers), [Ograniczenia SMTP OCI](https://docs.oracle.com/en-us/iaas/Content/Network/Troubleshoot/vcn_troubleshooting.htm)
+
+Po usunięciu konta bootstrap ustaw w `runtime.env` poświadczenia operatora Keycloak w `KEYCLOAK_MIGRATION_ADMIN_USERNAME` i `KEYCLOAK_MIGRATION_ADMIN_PASSWORD`. W trakcie wdrożenia jednorazowy kontener uruchamia dry-run, idempotentną migrację profilu i dokładnych callbacków klienta oraz ponowną kontrolę. Używa wyłącznie wewnętrznej sieci Dockera. Na świeżej VM może użyć konta bootstrap. Zamknięta brama Caddy przepuszcza jedynie health do kontroli TLS. W razie błędu podczas migracji lub weryfikacji brama pozostaje zamknięta, również po restarcie Caddy.
 
 Jeśli artefakt został wcześniej pobrany i bezpiecznie przesłany na VM, możesz uruchomić ten sam deploy z terminala hosta. Wykonaj polecenia z katalogu z ZIP.
 
@@ -50,16 +72,69 @@ Po uzupełnieniu pliku konfiguracji uruchom skrypt hosta.
 bash infra/deploy/deploy.sh "$HOME/calorie/state/runtime.env" "$public_host" "$revision"
 ```
 
-Skrypt porównuje sumy plików, SHA wydania z uruchomieniem CI oraz architekturę i etykiety obrazów. Przy aktualizacji zatrzymuje procesy aplikacji przed kopią logiczną PostgreSQL i migracją. Po starcie czeka na odpowiedzi API i dokładny issuer przez HTTPS. Przy błędzie sprawdź stan i logi usług przez Compose z tym samym `--env-file`, `-f`, `--project-name calorie-public` oraz zmiennymi `PUBLIC_HOST` i `CALORIE_RELEASE`. Zachowaj kopie PostgreSQL oraz kopie stanów `catalog_data` i `photo_data` poza VM. Przy przywracaniu po zmianie schematu odtwórz zgodny stan danych według planu odtwarzania i uruchom odpowiadający mu sprawdzony artefakt.
+Skrypt porównuje sumy plików, SHA wydania oraz architekturę i etykiety obrazów. Przy aktualizacji zatrzymuje procesy zapisujące i tworzy kopię stanu poprzedniego wydania przed migracją. Po starcie czeka na odpowiedzi API i dokładny issuer przez HTTPS. Przy błędzie sprawdź stan i logi usług przez Compose z tym samym `--env-file`, `-f`, `--project-name calorie-public` oraz zmiennymi `PUBLIC_HOST` i `CALORIE_RELEASE`. Jeśli migracja lub test gotowości przerwą wdrożenie, można ponowić tę samą rewizję z zachowaniem kopii sprzed aktualizacji. Zmiana rewizji wymaga rozstrzygnięcia stanu przerwanego wdrożenia.
 
-Zweryfikuj z innego urządzenia `https://HOST/health/ready` oraz `https://HOST/realms/kalorie/.well-known/openid-configuration`. W OIDC klient `calorie-android` używa Authorization Code z PKCE S256 i redirectu `pl.roseru.kalorie:/oauth2redirect`. Access token zawiera audience `calorie-api` oraz u zwykłego użytkownika rolę `calorie-api:user`. Konsola administracyjna działa pod `https://HOST/admin/`. Przed udostępnieniem zaloguj się zwykłym kontem z APK, załóż drugie konto i sprawdź synchronizację oraz dostarczenie poczty na uprawnione skrzynki.
+Zweryfikuj z innego urządzenia `https://HOST/health/ready` oraz `https://HOST/realms/kalorie/.well-known/openid-configuration`. W OIDC klient `calorie-android` używa Authorization Code z PKCE S256. Realm dopuszcza dwa dokładne callbacki, `pl.roseru.kalorie.play:/oauth2redirect` dla wydania Play i `pl.roseru.kalorie:/oauth2redirect` dla dotychczasowego demo. W istniejącym realmie zastosuj migrację konfiguracji klienta przed próbą wydania Play. Access token zawiera audience `calorie-api` oraz u zwykłego użytkownika rolę `calorie-api:user`. Konsola administracyjna działa pod `https://HOST/admin/`. Przed udostępnieniem zaloguj się zwykłym kontem z aplikacji, załóż drugie konto i sprawdź synchronizację oraz dostarczenie poczty na uprawnione skrzynki.
 
-## 4. Worker zdjęć OpenAI
+## 4. Kopia i odtworzenie
+
+Z katalogu wdrożonego pakietu ARM64 uruchom kopię przy oknie serwisowym. Operacja na krótko zatrzyma zapis aplikacji i Keycloak. Użyj tej samej konfiguracji oraz SHA, które zapisano po udanym wdrożeniu.
+
+```bash
+bash infra/deploy/backup.sh "$HOME/calorie/state/runtime.env" "$public_host" "$revision" "$HOME/calorie/state/backups"
+```
+
+Katalog kopii zawiera dumpy `calorie_app` i `keycloak`, role PostgreSQL, archiwa katalogu i zdjęć, sumy kontrolne, SHA wydania, nazwę DNS i czas rozpoczęcia kopii w UTC. Zawiera prywatne dane i hashe haseł PostgreSQL. Właściciel ustala repozytorium Restic poza VM, na przykład osobny zasobnik S3, oraz chroniony plik hasła. Na hoście ustaw `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` i poświadczenia wybranego zasobnika w prywatnym pliku środowiska. Zainicjuj nowe repozytorium raz poleceniem `restic init`. Zachowaj odpowiadający pakiet ARM64, hasło Restic i zabezpieczony `runtime.env` z dnia kopii w kontrolowanym miejscu dostępnym podczas awarii VM. [Przygotowanie repozytorium Restic](https://restic.readthedocs.io/en/stable/030_preparing_a_new_repo.html)
+
+W oknie kopii wstrzymaj operacje usuwania kont prowadzone przez operatora. Jeżeli skonfigurowano odbiornik dziennika usunięć, kopia wymaga ACK obejmującego dokładny stan strumienia. Niedostarczone wpisy trzeba wysłać przed ponowieniem. Kopia zawiera oznaczenie `LEDGER_COVERAGE`. Stan `unconfigured` pozostaje dopuszczalny w próbie syntetycznej. Przed przyjęciem rzeczywistych kont potwierdź konfigurację odbiornika i pierwsze ACK poza VM.
+
+```bash
+release="$(cat "$HOME/calorie/state/current-release-directory")"
+revision="$(cat "$release/REVISION")"
+bash "$release/infra/deploy/backup.sh" "$HOME/calorie/state/runtime.env" "$public_host" "$revision" "$HOME/calorie/state/backups" --offsite
+bash "$release/infra/deploy/offsite.sh" status "$public_host" 24
+bash "$release/infra/deploy/offsite.sh" plan-retention "$public_host"
+```
+
+Zaplanuj codzienną kopię z `--offsite` i zachowuj zwracany identyfikator snapshotu oraz digest manifestu. Po zapisaniu kopii lokalnej upload rozpoczyna się po ponownym starcie usług. Test `status` kończy się błędem przy braku aktualnej kopii lub utracie dostępu do repozytorium. Ustaw próg na 24 godziny i sprawdzaj go z monitoringu co godzinę. Retencja utrzymuje 7 dziennych, 4 tygodniowe i 3 miesięczne snapshoty. Po sprawdzeniu planu i okresu odtwarzania kont polecenie `apply-retention` odrzuca stare snapshoty tej usługi. Kopie lokalne zwalniaj po potwierdzonym uploadzie według pojemności dysku. [Retencja Restic](https://restic.readthedocs.io/en/stable/060_forget.html)
+
+Monitor z oddzielnego hosta podany jako `python3 infra/deploy/monitor.py --public-host HOST` sprawdza health, dokładny issuer i ważność certyfikatu. Zgłasza błąd na 14 dni przed upływem ważności. Na VM uruchamiaj go także z `--disk "$HOME/calorie/state" --disk "$(docker info --format '{{.DockerRootDir}}')"`. Próg domyślny wynosi 5 GiB wolnego miejsca, tak samo jak przed etapem wdrożenia. Podłącz kod zakończenia monitora i `offsite.sh status` do alertu dla osoby dyżurnej. Próby odbioru kodów rejestracji, resetu hasła i synchronizacji wykonuj po wdrożeniu i po zmianach SMTP. Uwzględnij publiczne endpointy `/api/v1/privacy` i `/api/v1/account-deletion` w odbiorze przed podaniem ich w Play Console.
+
+Po uruchomieniu docelowego hosta ustaw repozytoryjną zmienną Actions `CALORIE_PUBLIC_HOST` na samą publiczną nazwę DNS. Workflow `Public service health` na domyślnej gałęzi wykonuje próbę z infrastruktury GitHub co godzinę i na żądanie. Błąd HTTPS, certyfikatu, readiness lub issuera kończy job błędem. Operator włącza powiadomienia o nieudanych przebiegach Actions w ustawieniach GitHub i sprawdza ich dostarczenie po wdrożeniu. Kontrolę miejsca i świeżości prywatnej kopii wykonuje oddzielnie na hoście mającym dostęp do magazynu.
+
+Do próby wybierz oddzielny projekt `calorie-rehearsal-NAZWA`. Na nowym hoście do rzeczywistego odtworzenia wybierz pusty `calorie-public` i pozostaw ingress zamknięty. Użyj `runtime.env` z poświadczeniami zgodnymi z kopią, właściwego wydania i tej samej nazwy DNS. Skrypt odrzuci istniejące kontenery lub wolumeny docelowe.
+
+```bash
+bash infra/deploy/offsite.sh download "$public_host" "$revision" "$snapshot_id" "$backup"
+bash infra/deploy/restore.sh "$HOME/calorie/state/runtime.env" "$public_host" "$revision" "$backup" calorie-rehearsal-proba
+```
+
+Odtworzenie zmienia epokę synchronizacji, usuwa poprzednie sesje synchronizacji i zamyka wykonanie AI oraz Nemesis. Próba CI uruchamia odtworzoną instancję z testowymi danymi i weryfikuje obie bazy, pliki, HTTPS oraz klucze OIDC. Publiczne odtworzenie tworzy znacznik `state/recovery-pending`, który blokuje start aplikacji i Keycloak przez `deploy.sh`.
+
+### Ochrona usuniętych kont po odtworzeniu
+
+Utrzymuj odbiornik dziennika usunięć i podpisane potwierdzenia poza VM, przez co najmniej cały okres retencji kopii. Po awarii najpierw fizycznie odetnij służby i poświadczenia poprzedniej instancji. Przed przekierowaniem ruchu rozlicz pełny, podpisany odcinek dziennika od punktu kopii do potwierdzonego odcięcia, również jeśli nie zawiera usunięć. Procedura wznowienia z oczyszczonej kopii dokładnie w cutoffie używa `ledger_cutover` i osobnego odbiornika następcy. [Procedura przełączenia dziennika](../integration/ledger/README.md#wznowienie-z-oczyszczonej-kopii-dokładnie-w-cutoffie)
+
+Dla starszej kopii odczytaj punkt kopii poleceniem `backup-point` z odtworzonej bazy. Polecenie `replay` weryfikuje ACK kopii, dowód odcięcia, zakres dziennika oraz powiązanie ze strumieniem. Uruchom je na roli migratora z prywatną konfiguracją `LEDGER_RESTORE_DATABASE_URL`. Ten wariant pozostawia odtworzenie zamknięte.
+
+```bash
+python -m calorie_app.modules.identity.ledger_restore backup-point \
+  --trust "$trust" > "$backup_ack"
+python -m calorie_app.modules.identity.ledger_restore replay \
+  --trust "$trust" --backup-point "$backup_ack" --cutoff "$cutoff" \
+  --fence-pin "$fence" --envelopes "$envelopes"
+```
+
+Wynik replay ma `source_frozen=true` i zapisuje potwierdzenie w `app.deletion_ledger_restore_receipts`. Zachowaj potwierdzenia zewnętrzne i wersję kopii w dowodach operatora. Przed otwarciem ruchu procedura z oczyszczonej kopii wymaga podpisanego przełączenia, odnowienia sesji i synchronizacji konta kontrolnego oraz potwierdzenia zachowania dokładnego issuera. Przy pierwszym wdrożeniu po przywróceniu pozostaw AI wyłączone do czasu rozliczenia kolejki i okien kosztowych.
+
+## 5. Worker zdjęć OpenAI
 
 W podstawowym bezpłatnym wdrożeniu `AI_OPENAI_LIVE_ENABLED=false`, a worker nie startuje. Wdrożenie z działającą analizą zdjęć OpenAI wymaga świadomej zgody na płatne wywołania, oddzielnego klucza OpenAI i konta workera. Po ich zatwierdzeniu ustaw w `runtime.env` `AI_PROJECT_ID`, `AI_ENVIRONMENT_ID`, `AI_OPENAI_LIVE_ENABLED=true`, `OPENAI_API_KEY` oraz losowe szesnastkowe `AI_WORKER_PASSWORD`. Domyślny model zdjęć to `gpt-5.4-mini-2026-03-17`. Ustaw `AI_PHOTO_OPENAI_MODEL=gpt-5.4-2026-03-05`, aby użyć pełnego GPT-5.4 dla zdjęć. W poniższych poleceniach użyj hosta i SHA wdrożonego wydania.
 
 ```bash
 export PUBLIC_HOST="$public_host" CALORIE_RELEASE="$revision"
+source infra/deploy/state.sh
+use_bundle "$revision"
 compose=(docker compose --env-file "$HOME/calorie/state/runtime.env"
   --project-name calorie-public -f infra/deploy/compose.yaml)
 "${compose[@]}" run --rm provision-ai-worker

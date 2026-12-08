@@ -546,15 +546,24 @@ class SessionController internal constructor(private val db: CalorieDatabase, pr
             mutable.value = mutable.value.copy(busy = true)
             active
         }
+        val restartMessage = if (step == NativeAuthStep.REGISTER) {
+            "Nie udało się potwierdzić utworzenia konta. Spróbuj zalogować się wybraną nazwą lub e-mailem. " +
+                "Jeśli logowanie się nie powiedzie, rozpocznij rejestrację ponownie."
+        } else {
+            "Nie udało się potwierdzić danych. Sprawdź połączenie i rozpocznij ponownie."
+        }
         try {
-            completeNativeStep(attempt, withTimeout(30_000) { attempt.flow.submit(step, values) })
+            val timeout = if (step.submitsPassword) 75_000L else 30_000L
+            completeNativeStep(attempt, withTimeout(timeout) { attempt.flow.submit(step, values) })
         } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
-            fail(attempt.id, "Serwer logowania nie odpowiedział na czas. Rozpocznij ponownie.")
+            fail(attempt.id, if (step == NativeAuthStep.REGISTER) restartMessage
+                else "Serwer logowania nie odpowiedział na czas. Rozpocznij ponownie.")
         } catch (error: CancellationException) {
             withContext(NonCancellable) { fail(attempt.id, "Logowanie przerwane.") }
             throw error
-        } catch (_: Exception) {
-            fail(attempt.id, "Nie udało się potwierdzić danych. Sprawdź połączenie i rozpocznij ponownie.")
+        } catch (error: Exception) {
+            logNativeAuthFailure(step, error)
+            fail(attempt.id, restartMessage)
         }
     }
     private suspend fun completeNativeStep(attempt: NativeAttempt, result: NativeAuthFlow.Result) {

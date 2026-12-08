@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     catalog_artifact_root: Path = Path("var/catalog")
     catalog_page_token_secret: SecretStr | None = None
     environment: Literal["production", "development", "test"] = "production"
+    public_operator_name: str | None = Field(default=None, max_length=160)
+    public_support_email: str | None = None
     oidc_issuer: str | None = None
     oidc_jwks_url: str | None = None
     oidc_allow_local_http: bool = False
@@ -36,6 +38,15 @@ class Settings(BaseSettings):
     ai_mock_scenario: str = "valid"
     openai_api_key: SecretStr | None = None
     ai_openai_live_enabled: bool = False
+
+    @field_validator("public_support_email")
+    @classmethod
+    def support_mailbox(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        if not re.fullmatch(r"[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", value):
+            raise ValueError("PUBLIC_SUPPORT_EMAIL must be one contact email address")
+        return value
 
     @model_validator(mode="after")
     def trusted_oidc(self):

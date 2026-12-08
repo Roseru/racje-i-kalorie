@@ -19,8 +19,9 @@ x-ai: &ai
 
 services:
   postgres:
-    image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+    image: ${CALORIE_POSTGRES_IMAGE:-postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7}
     platform: ${CALORIE_PLATFORM:-linux/arm64}
+    pull_policy: ${CALORIE_BASE_PULL_POLICY:-missing}
     restart: unless-stopped
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a Postgres administrator password}
@@ -37,6 +38,7 @@ services:
       interval: 3s
       timeout: 3s
       retries: 20
+      start_period: 60s
 
   migrate:
     <<: *backend
@@ -57,6 +59,8 @@ services:
       <<: *ai
       DATABASE_URL: postgresql+psycopg://calorie_app_api:${APP_API_PASSWORD}@postgres/calorie_app
       CATALOG_PAGE_TOKEN_SECRET: ${CATALOG_PAGE_TOKEN_SECRET:?Set a 64-digit lowercase hex secret}
+      PUBLIC_SUPPORT_EMAIL: ${PUBLIC_SUPPORT_EMAIL:-}
+      PUBLIC_OPERATOR_NAME: ${PUBLIC_OPERATOR_NAME:-}
       OIDC_ISSUER: https://${PUBLIC_HOST:?Set the public DNS hostname}/realms/kalorie
       OIDC_JWKS_URL: https://${PUBLIC_HOST}/realms/kalorie/protocol/openid-connect/certs
     networks: [edge, data]
@@ -114,12 +118,24 @@ services:
           [[ "$$status" == 'HTTP/1.1 200 '* ]]
       interval: 5s
       timeout: 4s
-      start_period: 30s
+      start_period: 90s
       retries: 24
 
+  realm-migrate:
+    <<: *backend
+    profiles: [maintenance]
+    command: ["python", "/maintenance/migrate_username.py", "--private-keycloak"]
+    environment:
+      KEYCLOAK_MIGRATION_ADMIN_USERNAME: ${KEYCLOAK_MIGRATION_ADMIN_USERNAME:-${KC_BOOTSTRAP_ADMIN_USERNAME}}
+      KEYCLOAK_MIGRATION_ADMIN_PASSWORD: ${KEYCLOAK_MIGRATION_ADMIN_PASSWORD:-${KC_BOOTSTRAP_ADMIN_PASSWORD}}
+    networks: [data]
+    volumes:
+      - ../keycloak-native/migrate_username.py:/maintenance/migrate_username.py:ro
+
   proxy:
-    image: caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
+    image: ${CALORIE_CADDY_IMAGE:-caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5}
     platform: ${CALORIE_PLATFORM:-linux/arm64}
+    pull_policy: ${CALORIE_BASE_PULL_POLICY:-missing}
     restart: unless-stopped
     environment:
       PUBLIC_HOST: ${PUBLIC_HOST}
@@ -131,6 +147,7 @@ services:
         aliases: ["${PUBLIC_HOST}"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CALORIE_GATEWAY_DIR:-./}:/run/calorie-gateway:ro
       - caddy_data:/data
       - caddy_config:/config
 

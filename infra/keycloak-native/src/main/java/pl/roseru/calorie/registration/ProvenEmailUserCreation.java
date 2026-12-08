@@ -1,6 +1,8 @@
 package pl.roseru.calorie.registration;
 
 import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.keycloak.authentication.AuthenticationFlowError;
@@ -15,6 +17,9 @@ import org.keycloak.models.utils.FormMessage;
 /** Replaces stock user creation; preserves its profile validation, uniqueness and default roles. */
 public final class ProvenEmailUserCreation extends RegistrationUserCreation {
     public static final String ID = "calorie-proven-email-user-creation";
+    static final String INVALID_USERNAME = "calorieUsernameInvalid";
+    private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{2,31}");
+
     @Override public String getId() { return ID; }
     @Override public String getDisplayType() { return "Calorie: create only for the proven email"; }
     @Override public void validate(ValidationContext context) {
@@ -24,8 +29,13 @@ public final class ProvenEmailUserCreation extends RegistrationUserCreation {
                     List.of(new FormMessage(UserModel.EMAIL, "calorieEmailProofRequired")));
             return;
         }
-        // Do not pass arbitrary usernames or a second email value to stock profile validators.
-        bindFields(context);
+        var data = context.getHttpRequest().getDecodedFormParameters();
+        String username = username(context, data.get(UserModel.USERNAME));
+        if (username == null) {
+            context.validationError(data, List.of(new FormMessage(UserModel.USERNAME, INVALID_USERNAME)));
+            return;
+        }
+        bindFields(context, username);
         super.validate(context);
     }
     @Override public void buildPage(FormContext context, LoginFormsProvider form) {
@@ -33,13 +43,14 @@ public final class ProvenEmailUserCreation extends RegistrationUserCreation {
         if (email == null) throw new AuthenticationFlowException(AuthenticationFlowError.EXPIRED_CODE);
         MultivaluedMap<String, String> data = new MultivaluedHashMap<>(context.getHttpRequest().getDecodedFormParameters());
         data.putSingle(UserModel.EMAIL, email);
-        data.putSingle(UserModel.USERNAME, email);
+        if (context.getRealm().isRegistrationEmailAsUsername()) data.putSingle(UserModel.USERNAME, email);
         form.setFormData(data);
         super.buildPage(context, form);
     }
     @Override public void success(FormContext context) {
-        if (!matches(context)) throw new AuthenticationFlowException(AuthenticationFlowError.EXPIRED_CODE);
-        bindFields(context);
+        String username = username(context, context.getHttpRequest().getDecodedFormParameters().get(UserModel.USERNAME));
+        if (!matches(context) || username == null) throw new AuthenticationFlowException(AuthenticationFlowError.EXPIRED_CODE);
+        bindFields(context, username);
         super.success(context);
         // Set only after the stock provider created the exact proven address.
         context.getUser().setEmailVerified(true);
@@ -48,21 +59,26 @@ public final class ProvenEmailUserCreation extends RegistrationUserCreation {
     }
     private boolean matches(FormContext context) {
         String email = Proof.verified(context.getAuthenticationSession());
-        if (email == null || !context.getRealm().isRegistrationEmailAsUsername()
-                || !context.getRealm().isLoginWithEmailAllowed()
+        if (email == null || !context.getRealm().isLoginWithEmailAllowed()
                 || context.getRealm().isDuplicateEmailsAllowed()) return false;
         try {
             MultivaluedMap<String, String> data = context.getHttpRequest().getDecodedFormParameters();
             List<String> emails = data.get(UserModel.EMAIL);
-            List<String> usernames = data.get(UserModel.USERNAME);
-            return emails != null && emails.size() == 1 && email.equals(Proof.email(emails.get(0)))
-                    && (usernames == null || (usernames.size() == 1 && email.equals(Proof.email(usernames.get(0)))));
+            return emails != null && emails.size() == 1 && email.equals(Proof.email(emails.get(0)));
         } catch (IllegalArgumentException ignored) { return false; }
     }
-    private void bindFields(FormContext context) {
+    private String username(FormContext context, List<String> values) {
+        // The existing realm can keep serving its original registration while its settings are migrated.
+        if (context.getRealm().isRegistrationEmailAsUsername()) return Proof.verified(context.getAuthenticationSession());
+        if (values == null || values.size() != 1 || values.get(0) == null) return null;
+        String value = values.get(0).strip();
+        return USERNAME.matcher(value).matches() ? value.toLowerCase(Locale.ROOT) : null;
+    }
+
+    private void bindFields(FormContext context, String username) {
         String email = Proof.verified(context.getAuthenticationSession());
         MultivaluedMap<String, String> data = context.getHttpRequest().getDecodedFormParameters();
         data.putSingle(UserModel.EMAIL, email);
-        data.putSingle(UserModel.USERNAME, email);
+        data.putSingle(UserModel.USERNAME, username);
     }
 }

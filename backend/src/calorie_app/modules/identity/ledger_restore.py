@@ -1,11 +1,40 @@
 """Privileged, fail-closed restore entry point; never opens traffic or purges data."""
 
+import argparse
 import json
+import os
+import sys
+from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 
-from calorie_app.modules.identity.ledger_contract import digest, require, validate_restore
+from calorie_app.modules.identity.ledger_contract import (
+    ACK_DOMAIN,
+    FencePin,
+    Trust,
+    digest,
+    require,
+    validate_restore,
+    verify_ack,
+)
+
+
+def snapshot_ack(connection, trust):
+    row = connection.execute(
+        text(
+            "SELECT s.installation_id,s.stream_id,s.anchor_id,s.receiver_id,s.issuer,"
+            " r.sequence,r.chain_hash,r.mac FROM app.deletion_ledger_source s "
+            "JOIN app.deletion_ledger_receipts r ON r.sequence=s.next_sequence-1 "
+            "AND r.sequence=s.ack_sequence AND r.chain_hash=s.head_hash "
+            "AND r.chain_hash=s.ack_hash AND r.receiver_id=s.receiver_id WHERE s.id=1"
+        )
+    ).one()
+    identity = dict(zip(trust.identity(), (str(value) for value in row[:4]), strict=True))
+    require(identity == trust.identity() and row[4] == trust.issuer, "restored_source_mismatch")
+    ack = identity | dict(domain=ACK_DOMAIN, sequence=row[5], chain_hash=row[6], mac=row[7])
+    verify_ack(trust, ack)
+    return ack
 
 
 def reconcile_restore(engine, trust, envelopes, *, backup_point, cutoff, fence_pin=None):
@@ -23,14 +52,18 @@ def reconcile_restore(engine, trust, envelopes, *, backup_point, cutoff, fence_p
         # Only the trusted restore controller/migrator can access these tables.
         pin = connection.execute(
             text(
-                "SELECT installation_id,stream_id,anchor_id,next_sequence-1,head_hash "
+                "SELECT installation_id,stream_id,anchor_id,receiver_id,issuer,"
+                "next_sequence-1,head_hash "
                 "FROM app.deletion_ledger_source WHERE id=1 FOR UPDATE"
             )
         ).one()
-        expected_pin = (trust.installation_id, trust.stream_id, trust.anchor_id)
-        require(tuple(str(v) for v in pin[:3]) == expected_pin, "restored_source_mismatch")
         require(
-            (pin[3], pin[4]) == (backup_point["sequence"], backup_point["chain_hash"]),
+            tuple(str(v) for v in pin[:4]) == tuple(trust.identity().values())
+            and pin[4] == trust.issuer,
+            "restored_source_mismatch",
+        )
+        require(
+            (pin[5], pin[6]) == (backup_point["sequence"], backup_point["chain_hash"]),
             "backup_snapshot_prefix_conflict",
         )
         connection.execute(text("UPDATE app.deletion_ledger_source SET enabled=false WHERE id=1"))
@@ -140,3 +173,70 @@ def reconcile_restore(engine, trust, envelopes, *, backup_point, cutoff, fence_p
             {"hash": digest(receipt.encode()), "receipt": receipt},
         )
     return result
+
+
+def read_json(path):
+    def reject_duplicates(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs), "duplicate_json_field")
+        return result
+
+    return json.loads(path.read_bytes(), object_pairs_hook=reject_duplicates)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    snapshot = commands.add_parser("backup-point", help="Read the exact head ACK from the snapshot")
+    replay = commands.add_parser("replay", help="Fence revived accounts in the restored snapshot")
+    for command in (snapshot, replay):
+        command.add_argument("--trust", required=True, type=Path)
+    for option in ("backup-point", "cutoff", "fence-pin", "envelopes"):
+        replay.add_argument("--" + option, required=True, type=Path)
+    replay.add_argument("--contract-test", action="store_true")
+    args = parser.parse_args(argv)
+    engine = None
+    try:
+        settings = read_json(args.trust)
+        trust = Trust(
+            **settings["identity"],
+            source_key=Path(settings["source_key_file"]).read_bytes(),
+            ack_key=Path(settings["ack_key_file"]).read_bytes(),
+        )
+        engine = create_engine(os.environ["LEDGER_RESTORE_DATABASE_URL"], hide_parameters=True)
+        if args.action == "backup-point":
+            with engine.connect() as connection:
+                report = snapshot_ack(connection, trust)
+        else:
+            fence = FencePin(**read_json(args.fence_pin))
+            require(
+                fence.scope == ("contract-test" if args.contract_test else "production"),
+                "unexpected_fence_scope",
+            )
+            result = reconcile_restore(
+                engine,
+                trust,
+                read_json(args.envelopes),
+                backup_point=read_json(args.backup_point),
+                cutoff=read_json(args.cutoff),
+                fence_pin=fence,
+            )
+            report = {
+                "version": result["version"],
+                "source_frozen": result["source_frozen"],
+                "reopen_authorized": result["reopen_authorized"],
+                "replayed_targets": len(result["targets"]),
+                "cleanup_complete": False,
+            }
+    except Exception:
+        print("ledger_restore_failed; keep recovery-pending", file=sys.stderr)
+        return 2
+    finally:
+        if engine is not None:
+            engine.dispose()
+    print(json.dumps(report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
