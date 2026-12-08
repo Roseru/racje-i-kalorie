@@ -39,6 +39,8 @@ Dla zachowanego archiwum pobierz SHA ZIP z zatwierdzonego `SHA256SUMS` i użyj t
 python infra/deploy/promote.py --bundle $archive --bundle-sha256 $archiveSha256 --sha $sha --ssh-target "ubuntu@$ip" --identity $key --known-hosts $knownHosts --public-host $publicHost
 ```
 
+W nowych archiwach znajduje się też `infra/deploy/promote.py`. Pakiet zawiera obrazy ARM64 backendu, Keycloak, PostgreSQL i Caddy. Na przygotowanym hoście można wdrożyć go ręcznie bez GitHub Actions i bez pobierania obrazów z rejestru. Dostęp do DNS, HTTPS dla certyfikatu, SMTP oraz usług kopii zależy od konfiguracji hosta. Pakiety sprzed dołączenia obrazów bazowych zachowują poprzedni tryb pobierania PostgreSQL i Caddy.
+
 ## 3. Uruchom HTTPS, OIDC i bazę
 
 Trzymaj `runtime.env` we wspólnym katalogu aplikacji poza katalogami wydań. Każde z pięciu haseł PostgreSQL oraz `CATALOG_PAGE_TOKEN_SECRET` wygeneruj osobnym `openssl rand -hex 32`. Ustaw `PUBLIC_OPERATOR_NAME` oraz działającą skrzynkę `PUBLIC_SUPPORT_EMAIL` dla stron prywatności i usuwania konta. Ustaw osobny bootstrap admin dla Keycloak. Po pierwszym starcie utwórz w Keycloak właściwe konto operatorskie, sprawdź dostęp i usuń konto bootstrap.
@@ -109,7 +111,9 @@ Odtworzenie zmienia epokę synchronizacji, usuwa poprzednie sesje synchronizacji
 
 ### Ochrona usuniętych kont po odtworzeniu
 
-Utrzymuj odbiornik dziennika usunięć i podpisane potwierdzenia poza VM, przez co najmniej cały okres retencji kopii. Po awarii najpierw fizycznie odetnij służby i poświadczenia poprzedniej instancji. Przed przekierowaniem ruchu rozlicz pełny, podpisany odcinek dziennika od punktu kopii do potwierdzonego odcięcia, również jeśli nie zawiera usunięć. Odczytaj punkt kopii poleceniem `backup-point` z odtworzonej bazy. Polecenie `replay` weryfikuje ACK kopii, dowód odcięcia, zakres dziennika oraz powiązanie ze strumieniem. Uruchom je na roli migratora z prywatną konfiguracją `LEDGER_RESTORE_DATABASE_URL`.
+Utrzymuj odbiornik dziennika usunięć i podpisane potwierdzenia poza VM, przez co najmniej cały okres retencji kopii. Po awarii najpierw fizycznie odetnij służby i poświadczenia poprzedniej instancji. Przed przekierowaniem ruchu rozlicz pełny, podpisany odcinek dziennika od punktu kopii do potwierdzonego odcięcia, również jeśli nie zawiera usunięć. Procedura wznowienia z oczyszczonej kopii dokładnie w cutoffie używa `ledger_cutover` i osobnego odbiornika następcy. [Procedura przełączenia dziennika](../integration/ledger/README.md#wznowienie-z-oczyszczonej-kopii-dokładnie-w-cutoffie)
+
+Dla starszej kopii odczytaj punkt kopii poleceniem `backup-point` z odtworzonej bazy. Polecenie `replay` weryfikuje ACK kopii, dowód odcięcia, zakres dziennika oraz powiązanie ze strumieniem. Uruchom je na roli migratora z prywatną konfiguracją `LEDGER_RESTORE_DATABASE_URL`. Ten wariant pozostawia odtworzenie zamknięte.
 
 ```bash
 python -m calorie_app.modules.identity.ledger_restore backup-point \
@@ -119,7 +123,7 @@ python -m calorie_app.modules.identity.ledger_restore replay \
   --fence-pin "$fence" --envelopes "$envelopes"
 ```
 
-Wynik replay ma `source_frozen=true` i zapisuje potwierdzenie w `app.deletion_ledger_restore_receipts`. Odnotuj dowód usunięcia odtworzonych tożsamości w Keycloak i danych aplikacji, weryfikację niedostępności usuniętych kont, zakończenie sesji sprzed kopii oraz odbiór odnowienia sesji i synchronizacji na koncie kontrolnym. Zachowaj potwierdzenia zewnętrzne i wersję kopii w dowodach operatora. Brak potwierdzeń, błąd replay lub nieukończone usunięcia pozostawiają `recovery-pending` i zamknięty ingress. Otwórz ruch dopiero po udokumentowanym odbiorze i potwierdzonym zachowaniu dokładnego issuera. Przy pierwszym wdrożeniu po przywróceniu pozostaw AI wyłączone do czasu rozliczenia kolejki i okien kosztowych.
+Wynik replay ma `source_frozen=true` i zapisuje potwierdzenie w `app.deletion_ledger_restore_receipts`. Zachowaj potwierdzenia zewnętrzne i wersję kopii w dowodach operatora. Przed otwarciem ruchu procedura z oczyszczonej kopii wymaga podpisanego przełączenia, odnowienia sesji i synchronizacji konta kontrolnego oraz potwierdzenia zachowania dokładnego issuera. Przy pierwszym wdrożeniu po przywróceniu pozostaw AI wyłączone do czasu rozliczenia kolejki i okien kosztowych.
 
 ## 5. Worker zdjęć OpenAI
 

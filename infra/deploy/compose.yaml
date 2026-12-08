@@ -19,8 +19,9 @@ x-ai: &ai
 
 services:
   postgres:
-    image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+    image: ${CALORIE_POSTGRES_IMAGE:-postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7}
     platform: ${CALORIE_PLATFORM:-linux/arm64}
+    pull_policy: ${CALORIE_BASE_PULL_POLICY:-missing}
     restart: unless-stopped
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a Postgres administrator password}
@@ -132,8 +133,9 @@ services:
       - ../keycloak-native/migrate_username.py:/maintenance/migrate_username.py:ro
 
   proxy:
-    image: caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5
+    image: ${CALORIE_CADDY_IMAGE:-caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5}
     platform: ${CALORIE_PLATFORM:-linux/arm64}
+    pull_policy: ${CALORIE_BASE_PULL_POLICY:-missing}
     restart: unless-stopped
     environment:
       PUBLIC_HOST: ${PUBLIC_HOST}

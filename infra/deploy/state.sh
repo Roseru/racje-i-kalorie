@@ -34,10 +34,33 @@ migrate_realm() {
   [[ "$plan" == *'Realm already supports separate usernames, email login, optional names and both Android callbacks.'* ]]
 }
 
+base_image_tag() {
+  local name="$1" reference="$2"
+  [[ "$reference" =~ ^${name}:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]] || return 1
+  printf 'calorie-%s:sha256-%s\n' "$name" "${reference##*@sha256:}"
+}
+
+use_bundled_base_images() {
+  unset CALORIE_POSTGRES_IMAGE CALORIE_CADDY_IMAGE CALORIE_BASE_PULL_POLICY
+  [[ -f BASE_IMAGES ]] || return 0
+  local entries reference image_id extra
+  mapfile -t entries < BASE_IMAGES
+  [[ "${#entries[@]}" == 2 ]] || return 1
+  read -r reference image_id extra <<< "${entries[0]}"
+  [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ && -z "$extra" ]] || return 1
+  CALORIE_POSTGRES_IMAGE="$(base_image_tag postgres "$reference")" || return 1
+  bundled_postgres_id="$image_id"
+  read -r reference image_id extra <<< "${entries[1]}"
+  [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ && -z "$extra" ]] || return 1
+  CALORIE_CADDY_IMAGE="$(base_image_tag caddy "$reference")" || return 1
+  bundled_caddy_id="$image_id"
+  export CALORIE_POSTGRES_IMAGE CALORIE_CADDY_IMAGE CALORIE_BASE_PULL_POLICY=never
+}
+
 use_bundle() {
   local expected="$1"
   [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
-  sha256sum --check SHA256SUMS
+  sha256sum --check SHA256SUMS || return 1
   export CALORIE_RELEASE
   CALORIE_RELEASE="$(cat REVISION)"
   [[ "$CALORIE_RELEASE" == "$expected" ]] || { echo "Bundle is for a different commit" >&2; return 1; }
@@ -46,15 +69,26 @@ use_bundle() {
     linux/aarch64|linux/arm64) ;;
     *) echo "This bundle requires a Linux ARM64 Docker host" >&2; return 1 ;;
   esac
+  use_bundled_base_images || { echo "Invalid bundled base-image manifest" >&2; return 1; }
 }
 
 load_images() {
-  local image
-  docker load --input images.tar.gz
+  docker load --input images.tar.gz || return 1
+  verify_loaded_images
+}
+
+verify_loaded_images() {
+  local image actual
   for image in "calorie-backend:$CALORIE_RELEASE" "calorie-keycloak:$CALORIE_RELEASE"; do
-    [[ "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$image")" == "$CALORIE_PLATFORM" ]]
-    [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$CALORIE_RELEASE" ]]
+    [[ "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$image")" == "$CALORIE_PLATFORM" ]] || return 1
+    [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$CALORIE_RELEASE" ]] || return 1
   done
+  if [[ -v CALORIE_POSTGRES_IMAGE ]]; then
+    actual="$(docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Id}}' "$CALORIE_POSTGRES_IMAGE")"
+    [[ "$actual" == "$CALORIE_PLATFORM $bundled_postgres_id" ]] || { echo "Invalid bundled PostgreSQL image" >&2; return 1; }
+    actual="$(docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Id}}' "$CALORIE_CADDY_IMAGE")"
+    [[ "$actual" == "$CALORIE_PLATFORM $bundled_caddy_id" ]] || { echo "Invalid bundled Caddy image" >&2; return 1; }
+  fi
 }
 
 lock_state() {

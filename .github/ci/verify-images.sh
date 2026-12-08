@@ -171,14 +171,32 @@ if [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch || "${GITHUB_EVENT_NAME:-}" 
   catalog=android/app/src/main/assets/catalog/mre2026/base-pl.1.json.gz.bin
   mkdir -p "release/$(dirname "$catalog")"
   cp "$catalog" "release/$catalog"
-  cp infra/deploy/{compose.yaml,compose.restore.yaml,Caddyfile,deploy.sh,state.sh,backup.sh,restore.sh,preflight.py,probe_candidate.py,monitor.py,offsite.sh,restic_receipt.py,.env.example} release/infra/deploy/
+  cp infra/deploy/{compose.yaml,compose.restore.yaml,Caddyfile,deploy.sh,state.sh,backup.sh,restore.sh,preflight.py,probe_candidate.py,monitor.py,offsite.sh,restic_receipt.py,promote.py,.env.example} release/infra/deploy/
   cp infra/keycloak-native/migrate_username.py release/infra/keycloak-native/
   cp infra/local/{init-db.sh,provision_ai_worker.py,provision_deletion_operator.py,provision-deletion-operator.sql,provision_deletion_exporter.py,provision-deletion-exporter.sql,configure_deletion_ledger.py} release/infra/local/
   mkdir -p release/infra/integration/ledger
   cp infra/integration/ledger_receiver.py release/infra/integration/
   cp infra/integration/ledger/{Dockerfile,Dockerfile.dockerignore,README.md} release/infra/integration/ledger/
   printf '%s\n' "$CALORIE_RELEASE" > release/REVISION
-  docker save "calorie-backend:$CALORIE_RELEASE" "calorie-keycloak:$CALORIE_RELEASE" \
-    | gzip -1 > release/images.tar.gz
+  base_refs="$(env -u CALORIE_POSTGRES_IMAGE -u CALORIE_CADDY_IMAGE \
+    docker compose --env-file /dev/null -f infra/deploy/compose.yaml config --format json \
+    | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; print(s["postgres"]["image"], s["proxy"]["image"], sep="\n")')"
+  mapfile -t base_refs <<< "$base_refs"
+  base_images=()
+  names=(postgres caddy)
+  for index in 0 1; do
+    reference="${base_refs[index]}"
+    image="$(base_image_tag "${names[index]}" "$reference")"
+    docker pull --platform "$CALORIE_PLATFORM" "$reference"
+    [[ "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$reference")" == "$CALORIE_PLATFORM" ]]
+    docker image tag "$reference" "$image"
+    printf '%s %s\n' "$reference" "$(docker image inspect -f '{{.Id}}' "$image")" >> release/BASE_IMAGES
+    base_images+=("$image")
+  done
+  images=("calorie-backend:$CALORIE_RELEASE" "calorie-keycloak:$CALORIE_RELEASE" "${base_images[@]}")
+  (cd release && use_bundled_base_images && verify_loaded_images)
+  docker save "${images[@]}" | gzip -1 > release/images.tar.gz
+  tar -xOzf release/images.tar.gz manifest.json \
+    | python3 -c 'import json,sys; assert {tag for image in json.load(sys.stdin) for tag in (image.get("RepoTags") or [])} == set(sys.argv[1:])' "${images[@]}"
   (cd release && find . -type f ! -path './SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
 fi
