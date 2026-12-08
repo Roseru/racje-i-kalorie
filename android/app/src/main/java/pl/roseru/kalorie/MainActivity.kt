@@ -172,6 +172,9 @@ class MainActivity : ComponentActivity() {
                 } catch(error:CancellationException){throw error}
                 catch (_: Exception) { app.sessions.cancelLogin() }
             } },
+            beginNativeAuth = { registration -> app.sessionScope.launch { app.sessions.beginNativeAuth(lease, registration) } },
+            submitNativeAuth = { step, values -> app.sessionScope.launch { app.sessions.submitNativeAuth(lease, step, values) } },
+            cancelNativeAuth = { app.sessionScope.launch { app.sessions.cancelNativeAuth(lease) } },
             logout = { app.sessionScope.launch { app.sessions.logout() } },
             refresh = { app.sessionScope.launch { app.sessions.refresh() } },
             cancel = { app.sessionScope.launch { app.sessions.cancelLogin() } },
@@ -219,6 +222,7 @@ class MainActivity : ComponentActivity() {
             cancelPhotoAnalysis = { id,revision -> app.sessionScope.launch { app.sessions.cancelPhotoAnalysis(lease,id,revision) } },
             retryPhotoCancellation = { id -> app.sessionScope.launch { app.sessions.retryPhotoCancellation(lease,id) } },
             releaseCancelledPhoto = { id -> app.sessionScope.launch { app.sessions.releaseCancelledPhoto(lease,id) } },
+            archivePhotoAnalysis = { id -> app.sessionScope.launch { app.sessions.archivePhotoAnalysis(lease,id) } },
             photoDraft = PhotoDraftActions(
                 start={id,revision,date->app.sessionScope.launch {app.sessions.startPhotoMealDraft(lease,id,revision,date)}},
                 replace={id,revision,item,input->app.sessionScope.launch {app.sessions.replacePhotoMealDraftItem(lease,id,revision,item,input)}},

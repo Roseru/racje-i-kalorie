@@ -7,7 +7,7 @@ from calorie_app.modules.identity.service import current_epoch, require_account
 
 
 def energy_configuration(settings):
-    cfg = configuration(settings)
+    cfg = configuration(settings, for_photo=False)
     profile = cfg.profile | {"purpose": "energy_adjustment"}
     profile.update(
         prompt_version="energy-explanation-v1",

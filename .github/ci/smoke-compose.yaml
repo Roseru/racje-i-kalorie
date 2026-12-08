@@ -1,0 +1,6 @@
+services:
+  proxy:
+    ports: !override
+      - "127.0.0.1:39443:443"
+    volumes:
+      - "${CALORIE_SMOKE_CADDYFILE}:/etc/caddy/Caddyfile:ro"

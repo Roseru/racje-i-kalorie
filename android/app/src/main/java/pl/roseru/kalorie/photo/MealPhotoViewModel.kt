@@ -20,6 +20,8 @@ class MealPhotoViewModel(private val context: Application, private val store: Me
     val message = mutableMessage.asStateFlow()
     val selectionPending = mutableSelection.asStateFlow()
     val drafts = store.drafts.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val analysisHistory = store.history.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    internal suspend fun archivedAnalysis(id:String) = store.archivedAnalysis(id)
     init {
         if (saved.get<String>("photo-source") != null && pendingMatches()) { mutableBusy.value = true; mutableSelection.value = true }
         else clearPending()

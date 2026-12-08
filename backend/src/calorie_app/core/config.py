@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     ai_project_id: str = "local"
     ai_environment_id: str = "local"
     ai_model: str | None = None
+    ai_photo_openai_model: str | None = None
     ai_mock_scenario: str = "valid"
     openai_api_key: SecretStr | None = None
     ai_openai_live_enabled: bool = False

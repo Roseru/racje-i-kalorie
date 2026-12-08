@@ -28,6 +28,16 @@ data class PhotoAnalysisRequestEntity(@PrimaryKey val ownerScope:String,val oper
     override fun toString()="PhotoAnalysisRequestEntity(redacted)"
 }
 
+@Entity(tableName="photo_analysis_archive", primaryKeys=["ownerScope","operationId"],
+    foreignKeys=[ForeignKey(entity=LocalOwnerEntity::class, parentColumns=["storageScope"],
+        childColumns=["ownerScope"], onDelete=ForeignKey.RESTRICT)])
+data class PhotoAnalysisArchive(val ownerScope:String,val operationId:String,val sourcePhotoId:String,
+    val provider:String,val archivedAt:String,val snapshotJson:String) {
+    override fun toString()="PhotoAnalysisArchive(redacted)"
+}
+
+data class PhotoAnalysisHistoryEntry(val operationId:String,val sourcePhotoId:String,val archivedAt:String)
+
 @Dao interface PhotoAnalysisDao {
     @Query("SELECT * FROM photo_analysis_requests WHERE ownerScope=:scope") suspend fun get(scope:String):PhotoAnalysisRequestEntity?
     @Insert suspend fun insert(row:PhotoAnalysisRequestEntity)
@@ -42,9 +52,20 @@ data class PhotoAnalysisRequestEntity(@PrimaryKey val ownerScope:String,val oper
     @Query("UPDATE photo_analysis_requests SET receiptJson=:receipt WHERE ownerScope=:scope AND operationId=:id")
     suspend fun replaceSnapshot(scope:String,id:String,receipt:String):Int
     @Query("DELETE FROM photo_analysis_requests WHERE ownerScope=:scope AND operationId=:id")
-    suspend fun dropCancelled(scope:String,id:String):Int
+    suspend fun removeActive(scope:String,id:String):Int
+    @Insert suspend fun archive(row:PhotoAnalysisArchive)
+    @Query("SELECT operationId,sourcePhotoId,archivedAt FROM photo_analysis_archive WHERE ownerScope=:scope ORDER BY archivedAt DESC,operationId")
+    fun history(scope:String):kotlinx.coroutines.flow.Flow<List<PhotoAnalysisHistoryEntry>>
+    @Query("SELECT * FROM photo_analysis_archive WHERE ownerScope=:scope AND operationId=:id")
+    suspend fun archived(scope:String,id:String):PhotoAnalysisArchive?
     @Query("DELETE FROM photo_analysis_requests WHERE ownerScope=:scope AND operationId=:id AND attempted=0")
     suspend fun dropUnsent(scope:String,id:String):Int
+}
+
+val MIGRATION_27_28=object:Migration(27,28) {
+    override fun migrate(db:SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS photo_analysis_archive (ownerScope TEXT NOT NULL, operationId TEXT NOT NULL, sourcePhotoId TEXT NOT NULL, provider TEXT NOT NULL, archivedAt TEXT NOT NULL, snapshotJson TEXT NOT NULL, PRIMARY KEY(ownerScope, operationId), FOREIGN KEY(ownerScope) REFERENCES local_owners(storageScope) ON UPDATE NO ACTION ON DELETE RESTRICT)")
+    }
 }
 
 val MIGRATION_9_10=object:Migration(9,10) {
@@ -235,11 +256,26 @@ internal class PhotoAnalysisStore(private val context:Context,private val db:Cal
         check(snapshot.cancelled)
         return PreparedPhotoCancellation(source,snapshot)
     }
+    suspend fun prepareArchive(id:String):PreparedPhotoAnalysisArchive {
+        val (source,snapshot)=cancellationSource(id)
+        check(snapshot.canArchive)
+        return PreparedPhotoAnalysisArchive(source,archiveRow(source,snapshot))
+    }
+    private fun archiveRow(source:PhotoAnalysisRequestEntity,snapshot:PhotoAnalysisSnapshot)=
+        PhotoAnalysisArchive(lease.storageScope,source.operationId,source.sourcePhotoId,source.provider,
+            Instant.now().toString(),snapshot.serialized)
+
+    suspend fun archivePrepared(prepared:PreparedPhotoAnalysisArchive)=db.withTransaction {
+        val row=checked(prepared.source.operationId)
+        check(row==prepared.source)
+        dao.archive(prepared.archive)
+        check(dao.removeActive(lease.storageScope,row.operationId)==1)
+    }
     /** Only a verified cancel ACK/GET permits an explicit local release. Source photo stays. */
     suspend fun releaseCancelledPrepared(prepared:PreparedPhotoCancellation)=db.withTransaction {
         check(prepared.snapshot.cancelled)
         check(checked(prepared.source.operationId)==prepared.source)
-        check(dao.dropCancelled(lease.storageScope,prepared.source.operationId)==1)
+        check(dao.removeActive(lease.storageScope,prepared.source.operationId)==1)
     }
     /** Call after release commit and outside the session guard; an orphan is safe if interrupted. */
     suspend fun cleanupReleasedInput(id:String)=withContext(Dispatchers.IO+NonCancellable) {
@@ -438,7 +474,8 @@ internal class PhotoAnalysisStore(private val context:Context,private val db:Cal
         plan.items.forEach {db.dao().insertItem(it)}
         db.dao().enqueue(plan.outbox)
         db.materializationDao().insert(record)
-        check(dao.dropCancelled(lease.storageScope,row.operationId)==1)
+        dao.archive(archiveRow(row,prepared.snapshot))
+        check(dao.removeActive(lease.storageScope,row.operationId)==1)
         record
     }
     suspend fun prepareConfirmationRejection(id:String,code:String,sent:PhotoHttpRequest.Confirm):PreparedPhotoConfirmation {
@@ -482,6 +519,8 @@ internal class PhotoAnalysisStore(private val context:Context,private val db:Cal
         AtomicFile(file(id)).delete()
     }
 }
+
+internal class PreparedPhotoAnalysisArchive(val source:PhotoAnalysisRequestEntity,val archive:PhotoAnalysisArchive)
 
 /** Internal validated receipt, never an alternative parser or a permission to bypass the session guard. */
 internal class PreparedPhotoReceipt internal constructor(internal val source:PhotoAnalysisRequestEntity,

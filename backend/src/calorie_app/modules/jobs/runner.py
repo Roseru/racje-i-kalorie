@@ -9,9 +9,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from calorie_app.core.errors import DomainError
+from calorie_app.integrations.openai import REQUEST_TIMEOUT_SECONDS
 from calorie_app.integrations.provider.protocol import ProviderOutcome
 from calorie_app.integrations.provider.transport import execute
-from calorie_app.integrations.openai import REQUEST_TIMEOUT_SECONDS
 from calorie_app.modules.ai import repository as ai_repo
 from calorie_app.modules.ai.cleanup import sweep
 from calorie_app.modules.ai.configuration import configuration
@@ -80,7 +80,12 @@ class Runner:
                         if not isinstance(outcome.result, ProviderFoodResult):
                             raise ValueError("provider payload purpose mismatch")
                         value = Proposal.model_validate(
-                            proposal(session, outcome.result, outcome.model_version)
+                            proposal(
+                                session,
+                                outcome.result,
+                                outcome.model_version,
+                                estimate_missing=claimed["profile"]["provider"] == "openai",
+                            )
                         ).model_dump(mode="json")
                 except ValueError:
                     code = "provider_result_invalid"

@@ -83,7 +83,10 @@ private data class SyncHelp(val title:String,val message:String,val action:SyncH
                             if(action!=SyncHelpAction.IMPORT || onImport!=null)Button(
                                 onClick={when(action) {
                                     SyncHelpAction.ACCOUNT->onAccount()
-                                    SyncHelpAction.LOGIN->actions.login()
+                                    SyncHelpAction.LOGIN->{
+                                        onAccount()
+                                        actions.beginNativeAuth(false)
+                                    }
                                     SyncHelpAction.SETTINGS->onSettings()
                                     SyncHelpAction.IMPORT->onImport?.invoke()
                                     SyncHelpAction.RETRY->actions.synchronizeMeals(model.lease)
@@ -144,7 +147,7 @@ private fun syncHelp(local:AccountSyncOverview,view:SessionView,network:NetworkA
     !local.linked->SyncHelp("Połącz profil z serwerem",
         "Na ekranie konta potwierdź połączenie. Wpisy gościa wymagają osobnego importu.",SyncHelpAction.ACCOUNT,"Przejdź do połączenia konta")
     !view.hasSession || local.work?.status=="login"->SyncHelp("Odnów logowanie",
-        "Zaloguj się w przeglądarce, aby kontynuować synchronizację tego konta.",SyncHelpAction.LOGIN,"Zaloguj się ponownie")
+        "Zaloguj się ponownie, aby kontynuować synchronizację tego konta.",SyncHelpAction.LOGIN,"Zaloguj się ponownie")
     local.work?.status=="running"->SyncHelp("Synchronizacja trwa",
         "Aplikacja zapisuje potwierdzenia na urządzeniu. Możesz wrócić do dziennika.",null)
     local.work?.status=="local_evidence"->SyncHelp("Sprawdź zapisane potwierdzenia",

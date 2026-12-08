@@ -2,14 +2,14 @@
 
 from importlib.resources import files
 
-PROMPT_VERSION = "food-photo-prompt-v1"
+PROMPT_VERSION = "food-photo-prompt-v2"
 SCHEMA_VERSION = "food-photo-schema-v2"
 INPUT_TOKEN_LIMIT = 8192
 OUTPUT_TOKEN_LIMIT = 2048
 
 
 def system_prompt() -> str:
-    return files(__package__).joinpath("food_photo_v1.txt").read_text(encoding="utf-8")
+    return files(__package__).joinpath("food_photo_v2.txt").read_text(encoding="utf-8")
 
 
 def provider_schema() -> dict:

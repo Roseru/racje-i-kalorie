@@ -12,7 +12,11 @@ adb devices
 adb -s NUMER_EMULATORA install app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Dziennik gościa działa od razu. Do logowania i synchronizacji ustaw w lokalnych właściwościach Gradle publiczny adres HTTPS `CALORIE_API_BASE_URL` z końcówką `/api/v1` i issuer `CALORIE_OIDC_ISSUER`. Serwer tożsamości musi obsługiwać skonfigurowanego klienta OIDC i callback aplikacji.
+Dziennik gościa działa od razu. Do logowania i synchronizacji dopisz w ignorowanym przez Git `android/local.properties` adres HTTPS `CALORIE_API_BASE_URL` z końcówką `/api/v1` i adres wystawcy `CALORIE_OIDC_ISSUER`. Parametry `-P` lub właściwości Gradle o tych samych nazwach mają pierwszeństwo. Serwer tożsamości musi obsługiwać skonfigurowanego klienta OIDC i callback aplikacji. Jeśli izolowane środowisko ma lokalny CA, plik `android/dev-ca.pem` z jednym publicznym certyfikatem CA dołącza to zaufanie wyłącznie w kompilacji debug.
+
+## Konta demonstracyjne
+
+Operator może utworzyć zwykłe konto w realmie demonstracyjnym poleceniem `uv run --python 3.13 python tools/create_demo_account.py --issuer https://HOST/realms/kalorie --verified-demo-email`. Skrypt pyta w terminalu o dane konta i poświadczenia operatora Keycloak. Flaga `--verified-demo-email` wymaga fikcyjnego adresu w domenie `.invalid` i oznacza go jako zweryfikowany dla próby logowania. Jedyna rola tych kont w API to `calorie-api:user`. Podaj uczestnikom ich własne adresy i hasła poza Git. Opcje `--admin-url` i `--ca-file` pomagają podłączyć skrypt do lokalnego Keycloak przez zweryfikowane HTTPS.
 
 ## Backend
 
@@ -30,11 +34,13 @@ uv run uvicorn calorie_app.main:create_app --factory --host 127.0.0.1 --port 800
 
 Stan usługi sprawdzisz przez `/health/live` i `/health/ready`. Dla chronionych operacji skonfiguruj po stronie API zaufane `OIDC_ISSUER` i `OIDC_JWKS_URL`. [Kontrakt API](backend/openapi.json).
 
+Publiczny host z HTTPS, Keycloak i bazą PostgreSQL możesz uruchomić z przetestowanego artefaktu ARM64. [Instrukcja CI/CD i wdrożenia](infra/deploy/README.md).
+
 ## OpenAI
 
 OpenAI obsługuje propozycję posiłku ze zdjęcia i tekstowe objaśnienie wyliczonej korekty energii. Wysyłka do dostawcy jest domyślnie wyłączona. Klucz `OPENAI_API_KEY` wprowadza operator wyłącznie w środowisku backendu. Do uruchomienia integracji potrzebne są:
 
-1. Ustawienia `AI_OPENAI_LIVE_ENABLED=true`, `AI_PROJECT_ID`, `AI_ENVIRONMENT_ID` i prywatny katalog `AI_PHOTO_ROOT`, wspólne dla API i workera. Skonfigurowany model to `gpt-5.4-mini-2026-03-17`.
+1. Ustawienia `AI_OPENAI_LIVE_ENABLED=true`, `AI_PROJECT_ID`, `AI_ENVIRONMENT_ID` i prywatny katalog `AI_PHOTO_ROOT`, wspólne dla API i workera. Dla zdjęć w demonstracji ustaw `AI_PHOTO_OPENAI_MODEL=gpt-5.4-2026-03-05`. Objaśnienie korekty energii domyślnie korzysta z `gpt-5.4-mini-2026-03-17`.
 2. Pula skonfigurowana z roli migratora przez `uv run python -m calorie_app.modules.ai.cli configure-pool --epoch <sync_epoch>` dla bieżącej epoki bazy.
 3. Osobny login workera z rolą `calorie_app_ai_worker`. [Skrypt przygotowania roli](infra/local/provision_ai_worker.py) używa administracyjnego połączenia PostgreSQL i zmiennych `AI_WORKER_LOGIN` oraz `AI_WORKER_PASSWORD`. Z połączeniem workera uruchom `uv run python -m calorie_app.worker`.
 

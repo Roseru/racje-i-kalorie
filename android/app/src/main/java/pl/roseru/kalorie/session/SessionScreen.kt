@@ -34,12 +34,19 @@ data class SessionActions(val login: () -> Unit, val logout: () -> Unit, val ref
     val applyDiaryCopy:(pl.roseru.kalorie.data.OwnerLease)->Unit={},
     val restorePrivatePreview:(pl.roseru.kalorie.data.OwnerLease,pl.roseru.kalorie.core.PrivatePreviewKind,String?)->Unit={_,_,_->},
     val clearSavedPrivatePreview:(pl.roseru.kalorie.data.OwnerLease,pl.roseru.kalorie.core.PrivatePreviewKind)->Unit={_,_->},
-    val enterNemesisPreview:(pl.roseru.kalorie.data.OwnerLease)->Unit={readNemesis()})
+    val enterNemesisPreview:(pl.roseru.kalorie.data.OwnerLease)->Unit={readNemesis()},
+    val archivePhotoAnalysis:(String)->Unit={},
+    val beginNativeAuth: (Boolean) -> Unit = {},
+    val submitNativeAuth: (NativeAuthStep, Map<String, String>) -> Unit = { _, _ -> },
+    val cancelNativeAuth: () -> Unit = {})
 
 @Composable fun SessionScreen(view: SessionView, actions: SessionActions, back: () -> Unit, backLabel: String = "Wróć do profilu", onImport:(()->Unit)?=null,syncStatus:String?=null,
     onSyncOverview:(()->Unit)?=null) {
     val account = view.binding?.owner?.kind == "account"
     var confirmLogout by remember { mutableStateOf(false) }
+    view.nativeAuth?.let { prompt ->
+        NativeAuthDialog(prompt, view.busy, actions.submitNativeAuth, actions.cancelNativeAuth)
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         TextButton(onClick = back) { Text(backLabel) }
         Text("Konto i logowanie", style = MaterialTheme.typography.headlineLarge)
@@ -55,9 +62,18 @@ data class SessionActions(val login: () -> Unit, val logout: () -> Unit, val ref
         if (!view.configured) Text("Logowanie będzie dostępne po podłączeniu serwera aplikacji. Możesz dalej korzystać z dziennika offline.")
         view.message?.let { Text(it, modifier = Modifier.testTag("session-message")) }
         if (view.busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("Łączę z dostawcą logowania…") }
-        Button(onClick = actions.login, enabled = view.configured && !view.busy && !view.pendingLogin,
-            modifier = Modifier.fillMaxWidth().testTag("session-login")) { Text(if (account) "Zaloguj się ponownie / zmień konto" else "Zaloguj się w przeglądarce") }
-        if (view.pendingLogin || view.busy) OutlinedButton(onClick = actions.cancel, modifier = Modifier.fillMaxWidth()) { Text("Anuluj logowanie") }
+        val authEnabled = view.binding != null && view.configured && !view.busy && !view.pendingLogin
+        Button(onClick = { actions.beginNativeAuth(false) }, enabled = authEnabled,
+            modifier = Modifier.fillMaxWidth().testTag("session-login")) {
+            Text(if (account) "Zaloguj się ponownie / zmień konto" else "Zaloguj się")
+        }
+        OutlinedButton(onClick = { actions.beginNativeAuth(true) }, enabled = authEnabled,
+            modifier = Modifier.fillMaxWidth().testTag("session-register")) { Text("Utwórz konto") }
+        TextButton(onClick = actions.login, enabled = authEnabled,
+            modifier = Modifier.fillMaxWidth().testTag("session-browser-login")) { Text("Logowanie w przeglądarce") }
+        if (view.nativeAuth == null && (view.pendingLogin || view.busy)) {
+            OutlinedButton(onClick = actions.cancel, modifier = Modifier.fillMaxWidth()) { Text("Anuluj logowanie") }
+        }
         if(account && onImport!=null) {
             OutlinedButton(onClick=onImport,enabled=view.serverLinked && !view.pendingLogin,
                 modifier=Modifier.fillMaxWidth().testTag("session-import")) {Text("Import i uzgadnianie danych")}

@@ -10,7 +10,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import pl.roseru.kalorie.core.PhotoAnalysisSnapshot
 import pl.roseru.kalorie.data.*
+import pl.roseru.kalorie.session.PhotoAnalysisPreview
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -40,6 +42,18 @@ val MIGRATION_8_9 = object : Migration(8,9) {
 class MealPhotoStore(private val context: Context, private val db: CalorieDatabase, val lease: OwnerLease) {
     private val owners = LocalOwnerStore(db)
     val drafts = db.photoDao().observe(lease.storageScope)
+    val history = db.photoAnalysisDao().history(lease.storageScope)
+    internal suspend fun archivedAnalysis(id:String):PhotoAnalysisPreview = withContext(Dispatchers.Default) {
+        val row=db.withTransaction {
+            owners.requireCurrent(lease)
+            checkNotNull(db.photoAnalysisDao().archived(lease.storageScope,id))
+        }
+        val snapshot=PhotoAnalysisSnapshot.read(row.snapshotJson,row.provider)
+        val read=checkNotNull(snapshot.latest)
+        val preview=PhotoAnalysisPreview.from(read,decision=if(snapshot.confirmed) "confirmed" else read.decision)
+        owners.requireCurrent(lease)
+        preview
+    }
     private fun imageFile(id: String): File {
         require(UUID.fromString(id).toString() == id)
         require(lease.storageScope == DiaryRepository.GUEST || UUID.fromString(lease.storageScope).toString() == lease.storageScope)

@@ -15,6 +15,7 @@ internal interface OidcGateway {
     suspend fun discover(issuer: String): AuthorizationServiceConfiguration
     fun browser(request: AuthorizationRequest): Intent
     suspend fun tokens(request: TokenRequest): TokenResponse
+    fun nativeFlow(request: AuthorizationRequest, issuer: String, applicationId: String): NativeAuthFlow? = null
 }
 
 internal fun validateDiscovery(config: AuthorizationServiceConfiguration, issuer: String) {
@@ -47,6 +48,8 @@ internal class AppAuthGateway(context: Context,private val connectionBuilder:Con
         val permit=network.captureAllowed()
         return service.getAuthorizationRequestIntent(request).also{network.requireCurrent(permit)}
     }
+    override fun nativeFlow(request: AuthorizationRequest, issuer: String, applicationId: String) =
+        NativeAuthFlow(request, issuer, applicationId, connectionBuilder, network)
     override suspend fun tokens(request: TokenRequest): TokenResponse {
         val permit=network.captureAllowed()
         return suspendCancellableCoroutine { continuation ->

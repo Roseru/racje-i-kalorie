@@ -1,0 +1,177 @@
+"""Promote a successful, explicitly selected GitHub Actions run to the ARM64 host."""
+
+import argparse
+import getpass
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import tempfile
+from pathlib import Path
+from urllib.error import URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+WORKFLOW = ".github/workflows/verify-release.yml"
+HOSTNAME = r"(?:[a-z0-9][a-z0-9-]*\.)+[a-z][a-z0-9-]+"
+
+
+def verify_run(run, repo, run_id, branch, revision):
+    repo = repo.casefold()
+    if (
+        run.get("id") != run_id
+        or (run.get("repository") or {}).get("full_name", "").casefold() != repo
+        or (run.get("head_repository") or {}).get("full_name", "").casefold() != repo
+        or run.get("head_branch") != branch
+        or run.get("head_sha") != revision
+        or run.get("path", "").partition("@")[0] != WORKFLOW
+        or run.get("event") not in {"push", "workflow_dispatch"}
+    ):
+        raise ValueError("Uruchomienie nie odpowiada repozytorium, gałęzi, commitowi lub workflow.")
+    if run.get("status") != "completed" or run.get("conclusion") != "success":
+        raise ValueError("Workflow musi zakończyć się pomyślnie przed promocją.")
+
+
+def github_request(repo, path, token):
+    request = Request(
+        f"https://api.github.com/repos/{repo}/actions/{path}",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    # The artifact download redirects to signed storage. Keep the token on the API request.
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
+    return urlopen(request, timeout=60)  # noqa: S310 - fixed HTTPS origin
+
+
+def download_bundle(args, token, destination):
+    with github_request(args.repo, f"runs/{args.run}", token) as response:
+        verify_run(json.load(response), args.repo, args.run, args.branch, args.sha)
+    name = f"calorie-arm64-{args.sha}"
+    query = urlencode({"name": name, "per_page": 100})
+    with github_request(args.repo, f"runs/{args.run}/artifacts?{query}", token) as response:
+        artifacts = [
+            item
+            for item in json.load(response)["artifacts"]
+            if item["name"] == name and not item["expired"]
+        ]
+    if len(artifacts) != 1:
+        raise ValueError("Uruchomienie musi zawierać jeden aktywny artefakt ARM64.")
+
+    artifact = artifacts[0]
+    digest = artifact.get("digest")
+    if not isinstance(digest, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None:
+        raise ValueError("GitHub nie zwrócił sumy SHA256 artefaktu.")
+    checksum = hashlib.sha256()
+    with github_request(args.repo, f"artifacts/{int(artifact['id'])}/zip", token) as response:
+        with destination.open("wb") as file:
+            while chunk := response.read(1024 * 1024):
+                checksum.update(chunk)
+                file.write(chunk)
+    if f"sha256:{checksum.hexdigest()}" != digest:
+        raise ValueError("Suma pobranego archiwum różni się od sumy GitHub.")
+
+
+def promote(args, bundle):
+    known_hosts = args.known_hosts.resolve(strict=True).as_posix()
+    if any(character in known_hosts for character in '\r\n"'):
+        raise ValueError("Ścieżka do pliku known_hosts zawiera niedozwolony znak.")
+    options = [
+        "-F",
+        "none",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        f'UserKnownHostsFile="{known_hosts}"',
+        "-o",
+        "GlobalKnownHostsFile=none",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=15",
+        "-i",
+        str(args.identity.resolve(strict=True)),
+    ]
+    ssh = ["ssh", *options, args.ssh_target]
+    prepare = (
+        'set -eu; umask 077; test -r "$HOME/calorie/state/runtime.env"; '
+        'mkdir -p "$HOME/calorie/releases"; '
+        f'mktemp -d "$HOME/calorie/releases/{args.sha}-{args.run}.XXXXXXXX"'
+    )
+    release = subprocess.check_output([*ssh, prepare], text=True).strip()
+    if re.fullmatch(
+        rf"/[A-Za-z0-9_./-]+/calorie/releases/{args.sha}-{args.run}\.[A-Za-z0-9]{{8}}",
+        release,
+    ) is None:
+        raise ValueError("Serwer nie zwrócił katalogu tego wydania.")
+
+    remote_bundle = f"{args.ssh_target}:{release}/bundle.zip"
+    subprocess.run(["scp", *options, str(bundle), remote_bundle], check=True)
+    install = (
+        f"set -eu; umask 077; cd {shlex.quote(release)}; "
+        "unzip -q bundle.zip; sha256sum --check SHA256SUMS; "
+        'bash infra/deploy/deploy.sh "$HOME/calorie/state/runtime.env" '
+        f"{shlex.quote(args.public_host)} {args.sha}"
+    )
+    subprocess.run([*ssh, install], check=True)
+
+    origin = f"https://{args.public_host}"
+    paths = ("/health/live", "/health/ready", "/realms/kalorie/.well-known/openid-configuration")
+    for path in paths:
+        with urlopen(origin + path, timeout=20) as response:
+            if urlsplit(response.geturl()).netloc != args.public_host:
+                raise ValueError("Publiczny test HTTPS został przekierowany na inny host.")
+            data = json.load(response)
+            expected = (
+                data.get("issuer") == origin + "/realms/kalorie"
+                if path == paths[-1]
+                else data.get("status") == "ok"
+            )
+            if not expected:
+                raise ValueError(f"Publiczny test nie przeszedł dla {path}.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", default="Roseru/racje-i-kalorie")
+    parser.add_argument("--run", type=int, required=True)
+    parser.add_argument("--branch", required=True, help="Nazwa gałęzi zatwierdzonego runu")
+    parser.add_argument("--sha", required=True, help="Pełny SHA commita")
+    parser.add_argument("--ssh-target", required=True, help="login@host, port 22")
+    parser.add_argument("--identity", type=Path, required=True)
+    parser.add_argument("--known-hosts", type=Path, required=True)
+    parser.add_argument("--public-host", required=True)
+    args = parser.parse_args()
+    if (
+        args.run <= 0
+        or re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", args.repo) is None
+        or re.fullmatch(r"[0-9a-f]{40}", args.sha) is None
+        or re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*@[a-zA-Z0-9][a-zA-Z0-9.-]*", args.ssh_target)
+        is None
+        or re.fullmatch(HOSTNAME, args.public_host) is None
+    ):
+        parser.error("Podaj poprawny run, repozytorium, pełny SHA oraz adresy hosta.")
+
+    token = os.environ.get("GITHUB_TOKEN") or getpass.getpass("GitHub token z Actions: read: ")
+    if not token:
+        parser.error("Podaj token GitHub z prawem odczytu Actions dla repozytorium.")
+    try:
+        with tempfile.TemporaryDirectory(prefix="calorie-promotion-") as work:
+            bundle = Path(work) / "bundle.zip"
+            download_bundle(args, token, bundle)
+            promote(args, bundle)
+    except URLError as error:
+        # A failed storage redirect can contain a signed URL. Print only the status.
+        parser.exit(1, f"Błąd żądania HTTPS ({getattr(error, 'code', 'połączenie')}).\n")
+    except subprocess.CalledProcessError:
+        parser.exit(1, "Przesłanie lub zdalne wdrożenie nie powiodło się. Sprawdź log SSH.\n")
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"Promocja przerwana. {error}\n")
+    print(f"Wdrożono {args.sha} i sprawdzono publiczny HTTPS na {args.public_host}.")
+
+
+if __name__ == "__main__":
+    main()

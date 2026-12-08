@@ -55,7 +55,8 @@ data class SessionView(val binding: SessionBinding? = null, val busy: Boolean = 
     val photoConfirmBusy:Boolean=false,val photoConfirmation:PhotoConfirmationStatus?=null,
     val photoDraftBusy:Boolean=false,val photoCanEditProposal:Boolean=false,val photoMealDraft:PhotoMealDraftPreview?=null,
     val conflictBusy:Boolean=false,val conflicts:ConflictListView=ConflictListView(),
-    val diaryApplication:ServerDiaryApplication?=null,val diaryApplying:Boolean=false)
+    val diaryApplication:ServerDiaryApplication?=null,val diaryApplying:Boolean=false,
+    val nativeAuth: NativeAuthPrompt? = null)
 
 /** Serializes durable decisions, not network waits. A callback/refresh is fenced by a captured
  * owner lease AND an operation ID, so logout and A→B→A cannot apply an old response.
@@ -116,6 +117,15 @@ class SessionController internal constructor(private val db: CalorieDatabase, pr
     }
     private var record = JSONObject()
     private var operation: String? = null
+    private class NativeAttempt(val id: String, val lease: OwnerLease, val flow: NativeAuthFlow)
+    private var nativeAttempt: NativeAttempt? = null
+    private var nativePrompt: NativeAuthPrompt? = null
+    private var nativeBusy = false
+    private fun clearNativeLogin() {
+        nativeAttempt = null
+        nativePrompt = null
+        nativeBusy = false
+    }
     private var bootstrapOperation: String? = null
     private var profileOperation: String? = null
     private enum class PrivateReadKind { PROFILE, MOTIVATION, CONSENTS, RANKING, NEMESIS, PHOTO }
@@ -366,7 +376,9 @@ class SessionController internal constructor(private val db: CalorieDatabase, pr
         val pendingNemesis = currentNemesisAttempt(current,server)
         val pendingConsent = pendingConsent(current, server)
         val consentBusy = consentOperation != null || (profileOperation != null && privateReadKind == PrivateReadKind.CONSENTS)
-        mutable.value = SessionView(current, configured = issuer.isNotEmpty(), pendingLogin = record.has("pending"), hasSession = fresh,
+        mutable.value = SessionView(current, configured = issuer.isNotEmpty(),
+            busy = operation != null && (nativeAttempt == null || nativeBusy),
+            pendingLogin = record.has("pending") || nativeAttempt != null, hasSession = fresh, nativeAuth = nativePrompt,
             message = message, apiConfigured = bootstrapGateway != null, bootstrapBusy = bootstrapOperation != null,
             serverLinked = server != null, requiresRecovery = server?.requiresRecovery == true,
             profileBusy = profileOperation != null && privateReadKind == PrivateReadKind.PROFILE, serverProfile = serverProfile,
@@ -436,39 +448,46 @@ class SessionController internal constructor(private val db: CalorieDatabase, pr
     private suspend fun fail(id: String, message: String) = mutex.withLock {
         if (operation != id) return@withLock
         operation = null
+        clearNativeLogin()
         publish(message)
+    }
+    private suspend fun reserveLogin(id: String, expected: OwnerLease? = null): OwnerLease? = mutex.withLock {
+        if (issuer.isEmpty() || operation != null || record.has("pending")) return@withLock null
+        requireHttps(issuer)
+        val lease = owners.currentLease()
+        if (expected != null && lease != expected) return@withLock null
+        bootstrapOperation = null
+        profileOperation = null
+        snapshotOperation = null
+        clearMealPush()
+        consentOperation = null
+        clearPhotoUpload()
+        nemesisMutationOperation = null
+        if (record.has("nemesisAttempt")) persist(copyRecord().also { it.remove("nemesisAttempt") })
+        serverProfile = null
+        clearMotivation()
+        clearRanking(); clearNemesis()
+        operation = id
+        mutable.value = mutable.value.copy(busy = true, bootstrapBusy = false, profileBusy = false, snapshotBusy = false, snapshot = null, serverProfile = null,
+            motivationBusy = false, motivation = MotivationState.NotRequested, rankingConsentBusy = false,
+            rankingConsent = RankingConsentState.NotRequested, rankingBusy = false, ranking = RankingState.NotRequested,
+            nemesisBusy = false, nemesis = NemesisState.NotRequested, nemesisDecision = null, nemesisMutationBusy = false, nemesisMutation = NemesisMutationState.Idle, message = null)
+        lease
+    }
+    private suspend fun authorizationRequest(): AuthorizationRequest {
+        val config = withTimeout(30_000) { gateway.discover(issuer) }
+        validateDiscovery(config, issuer)
+        return AuthorizationRequest.Builder(config, SessionClaims.CLIENT_ID, ResponseTypeValues.CODE,
+            Uri.parse(AuthReturn.redirect(applicationId))).setScope("openid profile").setPrompt("login").build().also {
+            check(it.codeVerifierChallengeMethod == "S256" && !it.nonce.isNullOrEmpty() && !it.state.isNullOrEmpty())
+        }
     }
     suspend fun beginLogin(): Intent? {
         val id = UUID.randomUUID().toString()
-        val captured = try { mutex.withLock {
-            if (issuer.isEmpty() || mutable.value.busy || record.has("pending")) return null
-            requireHttps(issuer)
-            val lease = owners.currentLease()
-            bootstrapOperation = null
-            profileOperation = null
-            snapshotOperation = null
-            clearMealPush()
-            consentOperation = null
-            clearPhotoUpload()
-            nemesisMutationOperation = null
-            if (record.has("nemesisAttempt")) persist(copyRecord().also { it.remove("nemesisAttempt") })
-            serverProfile = null
-            clearMotivation()
-            clearRanking(); clearNemesis()
-            operation = id
-            mutable.value = mutable.value.copy(busy = true, bootstrapBusy = false, profileBusy = false, snapshotBusy = false, snapshot = null, serverProfile = null,
-                motivationBusy = false, motivation = MotivationState.NotRequested, rankingConsentBusy = false,
-                rankingConsent = RankingConsentState.NotRequested, rankingBusy = false, ranking = RankingState.NotRequested,
-                nemesisBusy = false, nemesis = NemesisState.NotRequested, nemesisDecision = null, nemesisMutationBusy = false, nemesisMutation = NemesisMutationState.Idle, message = null)
-            lease
-        } } catch (error: CancellationException) { throw error }
+        val captured = try { reserveLogin(id) ?: return null } catch (error: CancellationException) { throw error }
         catch (_: Exception) { mutable.value = mutable.value.copy(message = "Logowanie jest niedostępne. Dziennik działa offline."); return null }
         try {
-            val config = withTimeout(30_000) { gateway.discover(issuer) }
-            validateDiscovery(config, issuer)
-            val request = AuthorizationRequest.Builder(config, SessionClaims.CLIENT_ID, ResponseTypeValues.CODE,
-                Uri.parse(AuthReturn.redirect(applicationId))).setScope("openid profile").setPrompt("login").build()
-            check(request.codeVerifierChallengeMethod == "S256" && !request.nonce.isNullOrEmpty() && !request.state.isNullOrEmpty())
+            val request = authorizationRequest()
             val intent = gateway.browser(request)
             return mutex.withLock {
                 if (operation != id) return@withLock null
@@ -485,16 +504,90 @@ class SessionController internal constructor(private val db: CalorieDatabase, pr
     }
     suspend fun cancelLogin() = mutex.withLock {
         operation = null
+        clearNativeLogin()
         val next = copyRecord().also { it.remove("pending") }
         try { persist(next) } catch (_: Exception) {
             forget()
         }
         publish("Logowanie anulowane. Dane lokalne zachowane.")
     }
+    suspend fun beginNativeAuth(expected: OwnerLease, registration: Boolean) {
+        val id = UUID.randomUUID().toString()
+        try {
+            val captured = reserveLogin(id, expected) ?: return
+            val request = authorizationRequest()
+            val flow = gateway.nativeFlow(request, issuer, applicationId)
+            if (flow == null) {
+                fail(id, "Skorzystaj z logowania w przeglądarce.")
+                return
+            }
+            val attempt = NativeAttempt(id, captured, flow)
+            mutex.withLock {
+                if (operation != id) return
+                owners.requireCurrent(captured)
+                nativeAttempt = attempt
+                nativeBusy = true
+            }
+            completeNativeStep(attempt, withTimeout(30_000) { flow.start(registration) })
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            fail(id, "Serwer logowania nie odpowiedział na czas. Spróbuj ponownie.")
+        } catch (error: CancellationException) {
+            withContext(NonCancellable) { fail(id, "Logowanie przerwane.") }
+            throw error
+        } catch (_: Exception) {
+            fail(id, "Logowanie jest niedostępne. Sprawdź połączenie i spróbuj ponownie.")
+        }
+    }
+    suspend fun submitNativeAuth(expected: OwnerLease, step: NativeAuthStep, values: Map<String, String>) {
+        val attempt = mutex.withLock {
+            val active = nativeAttempt ?: return
+            if (active.lease != expected || operation != active.id || nativeBusy || nativePrompt?.step != step) return
+            nativeBusy = true
+            mutable.value = mutable.value.copy(busy = true)
+            active
+        }
+        try {
+            completeNativeStep(attempt, withTimeout(30_000) { attempt.flow.submit(step, values) })
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            fail(attempt.id, "Serwer logowania nie odpowiedział na czas. Rozpocznij ponownie.")
+        } catch (error: CancellationException) {
+            withContext(NonCancellable) { fail(attempt.id, "Logowanie przerwane.") }
+            throw error
+        } catch (_: Exception) {
+            fail(attempt.id, "Nie udało się potwierdzić danych. Sprawdź połączenie i rozpocznij ponownie.")
+        }
+    }
+    private suspend fun completeNativeStep(attempt: NativeAttempt, result: NativeAuthFlow.Result) {
+        when (result) {
+            is NativeAuthFlow.Result.Prompt -> mutex.withLock {
+                if (operation != attempt.id || nativeAttempt !== attempt) return
+                owners.requireCurrent(attempt.lease)
+                nativePrompt = result.value
+                nativeBusy = false
+                publish()
+            }
+            is NativeAuthFlow.Result.Authorized -> finishAuthorization(attempt.id, attempt.lease, result.value)
+            NativeAuthFlow.Result.BrowserRequired -> fail(attempt.id, "Dokończ logowanie w przeglądarce.")
+        }
+    }
+    suspend fun cancelNativeAuth(expected: OwnerLease) = mutex.withLock {
+        if (nativeAttempt?.lease != expected) return@withLock
+        operation = null
+        clearNativeLogin()
+        publish()
+    }
     suspend fun completeLogin(intent: Intent?) {
         // The Android intent is untrusted, including the request serialized inside it.
         val response = try { intent?.let(AuthorizationResponse::fromIntent) } catch (_: Exception) { null }
-        if (response == null) { cancelLogin(); return }
+        if (response == null) {
+            mutex.withLock {
+                if (!record.has("pending")) return
+                operation = null
+                try { persist(copyRecord().also { it.remove("pending") }) } catch (_: Exception) { forget() }
+                publish("Logowanie anulowane. Dane lokalne zachowane.")
+            }
+            return
+        }
         var id: String? = null
         try {
             val captured = mutex.withLock {
@@ -514,29 +607,37 @@ class SessionController internal constructor(private val db: CalorieDatabase, pr
                 mutable.value = mutable.value.copy(busy = true, pendingLogin = false, message = null)
                 lease
             }
-            val tokens = withTimeout(30_000) { gateway.tokens(response.createTokenExchangeRequest()) }
-            val identity = SessionClaims.identity(checkNotNull(tokens.idToken), issuer, response.request.nonce, now() / 1000)
-            require(tokens.tokenType.equals("Bearer", ignoreCase = true) && !tokens.accessToken.isNullOrEmpty())
-            require(checkNotNull(tokens.accessTokenExpirationTime) > now())
-            val state = AuthState(response, null).apply { update(tokens, null) }
-            mutex.withLock {
-                if (operation != id) return@withLock
-                owners.requireCurrent(captured)
-                val owner = owners.registerIdentity(identity.issuer, identity.subject)
-                val next = copyRecord().put("session", JSONObject().put("ownerId", owner.id)
-                    .put("issuer", identity.issuer).put("subject", identity.subject).put("authState", state.jsonSerializeString()))
-                // Persist first. A crash before Room selection cannot activate this identity.
-                persist(next)
-                // UI is removed before selecting the new lease; stale writes also fail in Room.
-                mutable.value = mutable.value.copy(binding = null)
-                owners.selectIfCurrent(captured, owner.id)
-                operation = null
-                publish("Zalogowano. To konto ma osobny dziennik; dane gościa pozostają zachowane.")
-            }
+            finishAuthorization(checkNotNull(id), captured, response)
         } catch (error: CancellationException) { id?.let { fail(it, "Logowanie przerwane. Dziennik działa offline.") }; throw error }
         catch (_: Exception) {
             if (id != null) fail(id!!, "Logowanie nie zostało potwierdzone. Dane lokalne zachowane.")
             else mutex.withLock { mutable.value = mutable.value.copy(message = "Odrzucono nieaktualny lub nieprawidłowy powrót z logowania.") }
+        }
+    }
+    private suspend fun finishAuthorization(id: String, captured: OwnerLease, response: AuthorizationResponse) {
+        mutex.withLock {
+            if (operation != id) return
+            owners.requireCurrent(captured)
+        }
+        val tokens = withTimeout(30_000) { gateway.tokens(response.createTokenExchangeRequest()) }
+        val identity = SessionClaims.identity(checkNotNull(tokens.idToken), issuer, response.request.nonce, now() / 1000)
+        require(tokens.tokenType.equals("Bearer", ignoreCase = true) && !tokens.accessToken.isNullOrEmpty())
+        require(checkNotNull(tokens.accessTokenExpirationTime) > now())
+        val state = AuthState(response, null).apply { update(tokens, null) }
+        mutex.withLock {
+            if (operation != id) return
+            owners.requireCurrent(captured)
+            val owner = owners.registerIdentity(identity.issuer, identity.subject)
+            val next = copyRecord().put("session", JSONObject().put("ownerId", owner.id)
+                .put("issuer", identity.issuer).put("subject", identity.subject).put("authState", state.jsonSerializeString()))
+            // Persist first. A crash before Room selection cannot activate this identity.
+            persist(next)
+            // UI is removed before selecting the new lease; stale writes also fail in Room.
+            mutable.value = mutable.value.copy(binding = null, nativeAuth = null)
+            owners.selectIfCurrent(captured, owner.id)
+            operation = null
+            clearNativeLogin()
+            publish("Zalogowano. To konto ma osobny dziennik; dane gościa pozostają zachowane.")
         }
     }
     suspend fun logout() {
@@ -547,6 +648,7 @@ class SessionController internal constructor(private val db: CalorieDatabase, pr
         val guest = owners.ensureGuest()
         // Local logout removes all tokens and pending codes; it does not delete any diary.
         operation = null
+        clearNativeLogin()
         bootstrapOperation = null
         profileOperation = null
         snapshotOperation = null
@@ -582,7 +684,7 @@ class SessionController internal constructor(private val db: CalorieDatabase, pr
                 expected?.let { owners.requireCurrent(it) }
                 check(contextFence == null || contextFence.lease == expected)
                 contextFence?.let { requireSyncContext(it) }
-                check(!mutable.value.busy && !record.has("pending"))
+                check(operation == null && !record.has("pending"))
                 val current = binding()
                 val session = checkNotNull(sessionFor(current))
                 require(session.getString("issuer") == issuer)
@@ -2521,6 +2623,27 @@ class SessionController internal constructor(private val db: CalorieDatabase, pr
             photoUploadMessage="Anulowanie nie zostało potwierdzone. Sprawdź wynik lub ponów zapisaną decyzję."
             publish()
         } catch(_:Exception){clearPhotoUpload()}
+    }
+
+    suspend fun archivePhotoAnalysis(expectedLease:OwnerLease,operationId:String) {
+        val id=UUID.randomUUID().toString()
+        try {
+            val captured=beginPhotoUpload(id,null,expectedLease,local=true,read=true)?:return
+            val row=checkNotNull(captured.store.pending())
+            check(row.operationId==operationId)
+            val prepared=withContext(Dispatchers.Default){captured.store.prepareArchive(operationId)}
+            mutex.withLock {
+                db.withTransaction {
+                    readyPhotoRead(id,captured,row)
+                    captured.store.archivePrepared(prepared)
+                }
+                clearPhotoUpload()
+                photoUploadMessage="Wynik zapisano w historii zdjęcia. Możesz rozpocząć nową analizę."
+                publish()
+            }
+            try {captured.store.cleanupReleasedInput(operationId)}catch(_:Exception){/* Later orphan retention. */}
+        } catch(error:CancellationException){withContext(NonCancellable){finishPhotoRead(id)};throw error}
+        catch(_:Exception){finishPhotoRead(id,"Nie udało się zamknąć zlecenia. Poprzedni wynik zachowano.")}
     }
 
     /** Local explicit release only after server proof; no HTTP, no deletion of the source photo. */

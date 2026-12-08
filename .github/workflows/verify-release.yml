@@ -1,0 +1,72 @@
+name: Verify Android and ARM64 backend
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ORG_GRADLE_PROJECT_CALORIE_API_BASE_URL: ${{ vars.CALORIE_API_BASE_URL }}
+      ORG_GRADLE_PROJECT_CALORIE_OIDC_ISSUER: ${{ vars.CALORIE_OIDC_ISSUER }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install Android SDK 35
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Run unit tests, Android lint and build the debug APK
+        working-directory: android
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-debug-${{ github.sha }}
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  backend:
+    needs: android
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.11.15'
+      - name: Run locked Python tests
+        working-directory: backend
+        run: |
+          uv sync --locked --python 3.13
+          uv run --locked python -m pytest
+      - name: Build ARM64 images and smoke-test the deployment
+        run: bash .github/ci/verify-images.sh
+      - name: Store the verified deployment bundle
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: calorie-arm64-${{ github.sha }}
+          path: release
+          if-no-files-found: error
+          include-hidden-files: true
+          overwrite: true
+          compression-level: 0
+          retention-days: 7

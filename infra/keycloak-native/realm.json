@@ -1,0 +1,116 @@
+{
+  "realm": "kalorie",
+  "enabled": true,
+  "sslRequired": "all",
+  "registrationAllowed": true,
+  "registrationEmailAsUsername": true,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "verifyEmail": true,
+  "resetPasswordAllowed": true,
+  "bruteForceProtected": true,
+  "passwordPolicy": "length(12) and notUsername",
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 3600,
+  "internationalizationEnabled": true,
+  "supportedLocales": ["pl", "en"],
+  "defaultLocale": "pl",
+  "loginTheme": "calorie-email-proof",
+  "smtpServer": {
+    "host": "${CALORIE_SMTP_HOST}",
+    "port": "${CALORIE_SMTP_PORT}",
+    "from": "${CALORIE_SMTP_FROM}",
+    "auth": "${CALORIE_SMTP_AUTH}",
+    "user": "${CALORIE_SMTP_USER}",
+    "password": "${CALORIE_SMTP_PASSWORD}",
+    "starttls": "${CALORIE_SMTP_STARTTLS}",
+    "ssl": "${CALORIE_SMTP_SSL}"
+  },
+  "defaultRole": {"name": "default-roles-kalorie", "composite": true, "clientRole": false},
+  "roles": {
+    "realm": [
+      {
+        "name": "default-roles-kalorie",
+        "composite": true,
+        "composites": {"client": {"calorie-api": ["user"]}}
+      }
+    ],
+    "client": {
+      "calorie-api": [{"name": "user"}, {"name": "catalog_moderator"}, {"name": "admin"}]
+    }
+  },
+  "clients": [
+    {
+      "clientId": "calorie-api",
+      "enabled": true,
+      "bearerOnly": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "protocol": "openid-connect"
+    },
+    {
+      "clientId": "calorie-android",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "protocol": "openid-connect",
+      "redirectUris": ["pl.roseru.kalorie:/oauth2redirect"],
+      "webOrigins": [],
+      "attributes": {"pkce.code.challenge.method": "S256", "access.token.lifespan": "300"},
+      "defaultClientScopes": ["basic", "roles", "profile", "email"],
+      "protocolMappers": [
+        {
+          "name": "calorie-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "calorie-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "registrationFlow": "calorie-email-proof-v1",
+  "authenticatorConfig": [
+    {
+      "alias": "calorie-password-after-email-proof",
+      "config": {"always_set_password_on_register_form": "true"}
+    }
+  ],
+  "authenticationFlows": [
+    {
+      "alias": "calorie-email-proof-v1",
+      "description": "Email possession before profile validation or account lookup",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {"authenticator": "calorie-registration-email-proof", "requirement": "REQUIRED", "priority": 10, "authenticatorFlow": false},
+        {"authenticator": "registration-page-form", "flowAlias": "calorie-email-proof-form-v1", "requirement": "REQUIRED", "priority": 20, "authenticatorFlow": true}
+      ]
+    },
+    {
+      "alias": "calorie-email-proof-form-v1",
+      "providerId": "form-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {"authenticator": "calorie-proven-email-user-creation", "requirement": "REQUIRED", "priority": 10, "authenticatorFlow": false},
+        {
+          "authenticator": "registration-password-action",
+          "authenticatorConfig": "calorie-password-after-email-proof",
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "authenticatorFlow": false
+        }
+      ]
+    }
+  ]
+}

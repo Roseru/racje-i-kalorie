@@ -16,6 +16,9 @@ internal class PhotoAnalysisSnapshot private constructor(val serialized:String,
 
     val confirmed get()=confirmation?.confirmed==true || latest?.decision=="confirmed"
 
+    val canArchive get()=!cancelled && latest?.state in setOf("succeeded","failed") &&
+        confirmation?.pending!=true && cancellation?.pending!=true
+
     /** Eligibility only. Room must additionally prove a valid GET committed after the rejection. */
     val canReopenConfirmation get()=!cancelled && !confirmed && latest?.state=="succeeded" && latest.decision=="pending" &&
         confirmation?.let {it.attempted && it.rejectedCode in setOf("proposal_revision_conflict","photo_catalog_choice_changed") &&
