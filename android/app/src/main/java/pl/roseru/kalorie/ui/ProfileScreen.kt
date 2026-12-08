@@ -1,5 +1,10 @@
 package pl.roseru.kalorie.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -15,10 +20,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import pl.roseru.kalorie.DiaryViewModel
+import pl.roseru.kalorie.R
 import pl.roseru.kalorie.core.*
 import pl.roseru.kalorie.data.ProfileEntity
 import pl.roseru.kalorie.data.WeightEntity
@@ -43,11 +50,24 @@ import java.time.*
     var deleting by remember { mutableStateOf<WeightEntity?>(null) }
     val date = LocalDate.parse(dateText)
     val kg = parseNumber(kgText)?.takeIf { it in 20.0..400.0 }
+    val context = LocalContext.current
+    val api = context.getString(R.string.api_base_url).trimEnd('/')
+    fun openPublicPage(path: String) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$api/$path")))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "Brak przeglądarki. Adres: $api/$path", Toast.LENGTH_LONG).show()
+        }
+    }
     LazyColumn(Modifier.fillMaxSize().imePadding().testTag("profile-content"), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item(key = "profile-header") {
             Text("Profil", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
             Text("Profil i pomiary zapisane na tym urządzeniu", color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton(onClick = onAccount, modifier = Modifier.testTag("open-account")) { Text("Konto i logowanie") }
+        }
+        if (api.isNotBlank()) item(key = "account-privacy") {
+            TextButton(onClick = { openPublicPage("privacy") }) { Text("Polityka prywatności") }
+            TextButton(onClick = { openPublicPage("account-deletion") }) { Text("Poproś o usunięcie konta i danych") }
         }
         item(key = "achievements-entry") {
             FilledTonalButton(onClick = onAchievements, modifier = Modifier.fillMaxWidth().testTag("open-achievements")) {

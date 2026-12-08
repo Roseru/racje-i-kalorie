@@ -97,6 +97,11 @@ class Keycloak:
 
 
 def create_account(keycloak, username, email, password, *, verified_demo_email=False):
+    username = username.strip().lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,31}", username):
+        raise ProvisionError("Wpisz nazwę z 3–32 liter ASCII, cyfr, kropek, myślników lub podkreśleń.")
+    if len(password) < 12:
+        raise ProvisionError("Hasło konta demo musi mieć co najmniej 12 znaków.")
     if verified_demo_email and not email.lower().endswith(".invalid"):
         raise ProvisionError("Oznaczenie e-maila jako zweryfikowany wymaga domeny .invalid.")
     realm, _ = keycloak.admin("GET", "", step="odczyt reguł realmu")
@@ -184,12 +189,7 @@ def main():
                 "Uruchom skrypt w interaktywnym terminalu, aby hasła pozostały ukryte."
             )
         print(f"Realm docelowy: {realm} na {base}")
-        username = input("Login konta demo: ").strip()
-        if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{2,63}", username):
-            raise ProvisionError(
-                "Login musi mieć 3–64 znaki i składać się z małych liter ASCII, cyfr, "
-                "kropek, myślników lub podkreśleń."
-            )
+        username = input("Nazwa użytkownika konta demo (3–32 znaki): ").strip()
         email = input("Adres e-mail konta demo: ").strip()
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
             raise ProvisionError("Wpisz poprawny testowy adres e-mail.")

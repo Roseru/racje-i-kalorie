@@ -2,11 +2,11 @@
 
 Dziennik posiłków i racji na Androida. Użytkownik może prowadzić dziennik offline, wybierać produkty i racje MRE, zapisywać porcje oraz przeglądać podsumowania. Dane dziennika przechowuje Room. Dla kont użytkowników aplikacja obsługuje synchronizację z backendem FastAPI i PostgreSQL.
 
-[Przekazanie projektu — architektura, stan i weryfikacja](AGENTS.md)
+[Przekazanie projektu — architektura, stan i weryfikacja](AGENTS.md) · [Materiały do Google Play](store/pl-PL/karta.md)
 
 ## Android
 
-Otwórz folder `android` w Android Studio z JDK 21, Android SDK Platform 35 i Build Tools 35.0.0. Wybierz moduł `app` i emulator z Androidem 8.0 lub nowszym. Wersję debug możesz też zbudować z katalogu `android`:
+Otwórz folder `android` w Android Studio z JDK 21, Android SDK Platform 36 i Build Tools 35.0.0. Wybierz moduł `app` i emulator z Androidem 8.0 lub nowszym. Wersję debug możesz też zbudować z katalogu `android`:
 
 ```powershell
 .\gradlew.bat :app:assembleDebug
