@@ -31,10 +31,10 @@ object BootstrapProtocol {
     }
 }
 
-/** Exact future APK callbacks agreed with O2; the OIDC handler is a separate integration. */
+/** Keep the Play and development callbacks distinct when both apps are installed. */
 object AuthReturn {
     fun redirect(applicationId: String): String = when (applicationId) {
-        "pl.roseru.kalorie", "pl.roseru.kalorie.validation" -> "$applicationId:/oauth2redirect"
+        "pl.roseru.kalorie", "pl.roseru.kalorie.play", "pl.roseru.kalorie.validation" -> "$applicationId:/oauth2redirect"
         else -> throw IllegalArgumentException("Unsupported mobile application")
     }
 }

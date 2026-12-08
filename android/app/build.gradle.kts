@@ -84,6 +84,7 @@ android {
     }
     buildTypes {
         getByName("release") {
+            applicationIdSuffix = ".play"
             signingConfig = signingConfigs.getByName("upload")
         }
     }

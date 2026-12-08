@@ -16,6 +16,18 @@ adb -s NUMER_EMULATORA install app/build/outputs/apk/debug/app-debug.apk
 
 Dziennik gościa działa od razu. Do logowania i synchronizacji dopisz w ignorowanym przez Git `android/local.properties` adres HTTPS `CALORIE_API_BASE_URL` z końcówką `/api/v1` i adres wystawcy `CALORIE_OIDC_ISSUER`. Parametry `-P` lub właściwości Gradle o tych samych nazwach mają pierwszeństwo. Serwer tożsamości musi obsługiwać skonfigurowanego klienta OIDC i callback aplikacji. Jeśli izolowane środowisko ma lokalny CA, plik `android/dev-ca.pem` z jednym publicznym certyfikatem CA dołącza to zaufanie wyłącznie w kompilacji debug.
 
+### Wydanie Android App Bundle
+
+Pierwsze wydanie do Play ma identyfikator `pl.roseru.kalorie.play`. Można zainstalować je obok dotychczasowego APK o identyfikatorze `pl.roseru.kalorie`. Każda instalacja ma własną bazę lokalną. Aby odczytać dziennik z serwera, zsynchronizuj wpisy w starej aplikacji i połącz nowe wydanie z tym samym kontem i wystawcą. Wpisy gościa i niewysłane dane pozostają w pierwotnej aplikacji. Play Console przyjmuje AAB podpisany kluczem przesyłania. Sklep podpisuje aktualizacje dla użytkowników kluczem Play App Signing. Kolejne wydania Play muszą zachować identyfikator i ciągłość podpisu.
+
+W środowisku zadania budującego ustaw `CALORIE_UPLOAD_STORE_FILE` na ścieżkę do magazynu klucza przesyłania. Z menedżera sekretów przekaż również `CALORIE_UPLOAD_STORE_PASSWORD`, `CALORIE_UPLOAD_KEY_ALIAS` i `CALORIE_UPLOAD_KEY_PASSWORD`. Z katalogu `android` uruchom poniższe polecenie w PowerShellu po ustawieniu własnej domeny, wersji i numeru kompilacji.
+
+```powershell
+.\gradlew.bat :app:bundleRelease "-PCALORIE_API_BASE_URL=https://$publicHost/api/v1" "-PCALORIE_OIDC_ISSUER=https://$publicHost/realms/kalorie" "-PCALORIE_VERSION_CODE=$versionCode" "-PCALORIE_VERSION_NAME=$versionName"
+```
+
+Wynikiem jest `app/build/outputs/bundle/release/app-release.aab`. Za każdym razem zwiększaj numer względem ostatniej wersji wysłanej do sklepu. W kanale wewnętrznym sprawdź instalację, logowanie i aktualizację z zachowaniem wpisu. Wydanie do produkcji przechodzi procedurę Play Console właściwą dla konta wydawcy. [Play App Signing](https://developer.android.com/studio/publish/app-signing)
+
 ## Konta demonstracyjne
 
 Operator może utworzyć zwykłe konto w realmie demonstracyjnym poleceniem `uv run --python 3.13 python tools/create_demo_account.py --issuer https://HOST/realms/kalorie --verified-demo-email`. Skrypt pyta w terminalu o dane konta i poświadczenia operatora Keycloak. Flaga `--verified-demo-email` wymaga fikcyjnego adresu w domenie `.invalid` i oznacza go jako zweryfikowany dla próby logowania. Jedyna rola tych kont w API to `calorie-api:user`. Podaj uczestnikom ich własne adresy i hasła poza Git. Opcje `--admin-url` i `--ca-file` pomagają podłączyć skrypt do lokalnego Keycloak przez zweryfikowane HTTPS.
