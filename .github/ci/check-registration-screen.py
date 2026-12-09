@@ -15,7 +15,7 @@ def adb(*args, timeout=30):
     return subprocess.check_output(("adb", *args), timeout=timeout, encoding="utf-8").strip()
 
 
-def wait_for_text(*expected):
+def wait_for_text(*expected, enabled=False):
     end = time.monotonic() + 90
     last = []
     while time.monotonic() < end:
@@ -32,7 +32,8 @@ def wait_for_text(*expected):
         last = sorted(text for text in texts if text)
         if any("mailpit" in text.casefold() for text in last):
             raise ValueError("Mailpit hint visible on production registration.")
-        if all(text in texts for text in expected):
+        if all(text in texts and (not enabled or texts[text].get("enabled") == "true")
+               for text in expected):
             return texts
     raise ValueError(f"Expected {expected!r}, last visible text was {last!r}")
 
@@ -54,9 +55,9 @@ def main():
         parser.error("Use a fresh emulator without an existing copy of the release.")
     adb("install", str(args.apk), timeout=120)
     adb("shell", "am", "start", "-W", "-n", f"{args.application_id}/pl.roseru.kalorie.MainActivity")
-    tap(wait_for_text("Profil")["Profil"])
-    tap(wait_for_text("Konto i logowanie")["Konto i logowanie"])
-    tap(wait_for_text("Utwórz konto")["Utwórz konto"])
+    tap(wait_for_text("Profil", enabled=True)["Profil"])
+    tap(wait_for_text("Konto i logowanie", enabled=True)["Konto i logowanie"])
+    tap(wait_for_text("Utwórz konto", enabled=True)["Utwórz konto"])
     wait_for_text("Utwórz konto", "Adres e-mail", "Wyślij kod")
     print("Signed release installed. The emulator opened the public email registration screen.")
 

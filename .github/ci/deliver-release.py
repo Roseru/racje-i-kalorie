@@ -193,7 +193,8 @@ def public_apk(artifact, metadata, digest, repo, *, run_gh=gh):
         run_gh("release", "edit", tag, "--repo", repo, "--draft=false")
     download = f"https://github.com/{repo}/releases/download/{tag}/{artifact.name}"
     with artifact.with_name("public-download.apk").open("wb") as file:
-        subprocess.run(("curl", "--fail", "--silent", "--show-error", "--location",
+        subprocess.run(("curl", "--disable", "--fail", "--silent", "--show-error", "--location",
+                        "--proto", "=https", "--proto-redir", "=https",
                         "--retry", "3", "--retry-all-errors", "--max-time", "180", download),
                        stdout=file, check=True)
     require(sha256(artifact.with_name("public-download.apk")) == digest,
