@@ -1,0 +1,40 @@
+# Wydanie Androida
+
+## Kandydat i podpis
+
+Identyfikator pakietu APK i AAB to `pl.roseru.kalorie.play`. Zwiększaj `versionCode` względem wszystkich wcześniejszych wydań i plików przesłanych do Play. Projekt zaczyna od 60 po wersji 59. Gdy numer został już wykorzystany dla innego AAB, wybierz wyższy numer. Zachowuj ten sam identyfikator, podpis, domenę API i wystawcę OIDC w kolejnych aktualizacjach. Starszy pakiet `pl.roseru.kalorie` ma oddzielną bazę na telefonie.
+
+Do podpisu APK bezpośrednio pobieranego z internetu używamy klucza aplikacji, którego kopia zostanie skonfigurowana w Play App Signing. AAB ma osobny klucz przesyłania. W sesji właściciela sprawdź oba odciski SHA‑256 w Play Console i wybierz własny klucz aplikacji przed dopuszczeniem wydania do otwartych testów lub produkcji. Jeżeli pakiet ma już inny klucz aplikacji w Play, wstrzymaj publikację lokalnie podpisanego APK. Pobierz uniwersalny APK podpisany przez Play dla zatwierdzonego AAB, sprawdź jego podpis oraz konfigurację i odbierz oddzielnie ten plik do dystrybucji. Obecny workflow obsługuje wspólny certyfikat kanałów z własnym kluczem aplikacji. [Play App Signing](https://support.google.com/googleplay/android-developer/answer/9842756)
+
+1. Zamroź zaufaną gałąź na SHA kandydata. Zapisz identyfikator zakończonego pomyślnie uruchomienia **Verify Android and ARM64 backend** dla tej samej gałęzi i SHA. Wdróż odpowiadający mu backend i sprawdź publiczne HTTPS oraz OIDC.
+2. Uruchom **Prepare signed Android release candidate** na tej gałęzi, podając SHA, identyfikator uruchomienia CI, `versionName` w postaci `X.Y.Z` i nowy `versionCode`.
+3. Workflow sprawdza certyfikaty APK i AAB, konfigurację z plików wynikowych, publiczny DNS, zaufany TLS, gotowość API i dokument OIDC discovery. W emulatorze instaluje podpisaną paczkę i otwiera ekran podania e-maila bez wysyłania kodu.
+4. W prywatnym szkicu `vX.Y.Z` zachowaj `Racje-i-Kalorie.apk`, `Racje-i-Kalorie.aab`, archiwum ARM64, `RELEASE.json` i `SHA256SUMS`. Skopiuj SHA‑256 pliku `RELEASE.json` z podsumowania uruchomienia. To odrębna wartość od SHA commita. Szkic zawiera zarówno odciski certyfikatów, jak i sumy plików.
+
+## Konfiguracja w sesji właściciela
+
+W repozytorium ogranicz środowiska do zaufanej gałęzi wydania, pod kontrolą wyznaczonego operatora. Ustaw required reviewers przed wprowadzeniem sekretów. Wprowadź klucze bezpośrednio do magazynu sekretów. [Środowiska GitHub Actions](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+
+GitHub rejestruje ręczne uruchomienia workflow po udostępnieniu jego pliku na domyślnej gałęzi. Uzgodnij zmianę gałęzi domyślnej lub przyjęcie workflow w sesji właściciela, a właściwą realizację uruchom na gałęzi wskazującej zamrożone SHA. Pliki `.github/workflows/` na kandydującym SHA muszą odpowiadać domyślnej gałęzi, aby token workflow mógł utworzyć wydanie. [Ręczne uruchamianie workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) · [Uprawnienia wydania](https://docs.github.com/en/rest/releases/releases#create-a-release)
+
+| Środowisko | Dane i uprawnienia |
+| --- | --- |
+| `google-play-release` | Zmienne `CALORIE_API_BASE_URL` z końcówką `/api/v1`, `CALORIE_OIDC_ISSUER` z `/realms/kalorie` na tym samym hoście, `CALORIE_UPLOAD_CERT_SHA256` i `CALORIE_APP_SIGNING_CERT_SHA256`. Dla każdego przedrostka `CALORIE_UPLOAD` i `CALORIE_APP_SIGNING` cztery sekrety z końcówkami `_STORE_BASE64`, `_STORE_PASSWORD`, `_KEY_ALIAS` i `_KEY_PASSWORD`. Zbiór kluczy w formacie PKCS#12. |
+| `android-public-download` | Domyślnie workflow wykorzystuje token uruchomienia z uprawnieniem Contents write w publicznym repozytorium projektu. Przy osobnym publicznym repozytorium ustaw `CALORIE_PUBLIC_DOWNLOAD_REPO` jako `właściciel/repozytorium` oraz `CALORIE_PUBLIC_DOWNLOAD_TOKEN` z dostępem Contents write wyłącznie w docelowym repozytorium. |
+| `google-play-delivery`, `google-play-production` | Zmienne `CALORIE_PLAY_WIF_PROVIDER`, `CALORIE_PLAY_SERVICE_ACCOUNT`, `CALORIE_PLAY_TRACKS` z dokładnymi identyfikatorami kanałów oddzielonymi spacjami. W produkcji użyj osobnego konta usługowego z prawem wydawania tej aplikacji na kanał produkcyjny. |
+| `android-delivery-verification` | Dostęp do szkicu przez token pojedynczego uruchomienia GitHub. GitHub wymaga Contents write do odczytu szkicu. Operacja weryfikacji używa tego dostępu do pobrania plików. |
+
+W Google Cloud włącz Play Developer API i skonfiguruj Workload Identity Federation. Ogranicz provider i możliwość podszycia się pod konto usługowe do repozytorium po stabilnym `repository_id`, zaufanego refa, pliku `.github/workflows/deliver-android-release.yml` i właściwego środowiska z claimu OIDC `sub`. Zaproś konto usługowe w Play Console i nadaj uprawnienia wyłącznie dla tej aplikacji oraz wybranych kanałów. Na zaufanym stanowisku można uruchomić `deliver-release.py --execute` z krótkotrwałym tokenem OAuth o zakresie `https://www.googleapis.com/auth/androidpublisher` w `PLAY_ACCESS_TOKEN`, wydanym przez operatora uprawnionego do impersonacji konta usługowego. [GitHub OIDC i WIF](https://github.com/google-github-actions/auth) · [Dostęp do Play Developer API](https://developers.google.com/android-publisher/getting_started)
+
+## Dystrybucja kandydata
+
+1. Uruchom **Deliver approved Android candidate** na gałęzi wskazującej zatwierdzony SHA. Podaj ten SHA, wersję z prywatnego szkicu oraz zatwierdzony SHA‑256 z podsumowania przygotowania. Opcje `verify-apk` i `verify-play` wykonują tylko odczyt kandydata i lokalne porównanie jego sum.
+2. Wybierz `publish-apk` po dopuszczeniu APK do udostępnienia. Workflow publikuje APK i jego sumę pod odrębnym tagiem `apk-vX.Y.Z` i sprawdza anonimowe pobranie. W `delivery.json` zapisuje bezpośredni adres pobrania. Na telefonie otwórz plik APK. Android może poprosić o zgodę na instalację z przeglądarki. Po instalacji można wyłączyć to uprawnienie. Przy aktualizacji uruchom instalator bez wcześniejszego odinstalowania aplikacji.
+3. Jeśli Play Console wymaga pierwszego wgrania w interfejsie, wykonaj je w sesji właściciela tym samym AAB. Ustaw konto recenzenta oraz deklaracje wymagane dla tej aplikacji w Console. Dla kolejnych dostaw wybierz `deliver-play`, dokładny identyfikator kanału z Console i `draft` lub zatwierdzone `completed`. Workflow porównuje SHA‑256 podany przez Google z sumą AAB, ustawia kanał i potwierdza zapis zmian. Gdy AAB o tym numerze już istnieje, wymaga zgodności sumy i używa go ponownie. [Edycje Play Developer API i pierwsze wgranie](https://developers.google.com/android-publisher/edits)
+4. Zachowaj `delivery.json` z dowodem dostawy, osobno wynik instalacji przez zaproszonego testera oraz stan recenzji/publikacji z Play Console. Status API `completed` opisuje stan wydania w kanale. Publiczność potwierdź przez działającą kartę Google Play i możliwość instalacji przez zwykłego użytkownika. Jeśli wymagania konta obejmują test zamknięty, zapisz datę rozpoczęcia oraz liczbę aktywnych uczestników. Dla nowych kont osobistych objętych tą regułą Play wymaga obecnie co najmniej 12 testerów uczestniczących nieprzerwanie przez 14 dni przed wnioskiem o produkcję. [Wymagania testowania Google Play](https://support.google.com/googleplay/android-developer/answer/14151465)
+
+## Aktualizacja i powrót
+
+Na testowym urządzeniu zachowaj instalację poprzedniego kandydata oraz przykładowy wpis. Zainstaluj kolejną wersję z tym samym certyfikatem i wyższym numerem. Zweryfikuj zachowanie wpisu i powtórz próbę z wybranego kanału Play. Zmiana podpisu, domeny lub dokładnego issuera wymaga ponownego odbioru.
+
+Po odmowie lub braku jednoznacznego potwierdzenia Play sprawdź stan w Console. Ponowne uruchomienie dla tej samej paczki odczytuje istniejący numer i sumę przed wysyłką. Trwający albo wstrzymany rollout oraz trwająca recenzja wymagają odczytania i uzgodnienia stanu kanału. Przy powrocie do wcześniejszego kodu na urządzeniach, na których zainstalowano nowszy APK, wypuść naprawcze wydanie z kolejnym numerem i tym samym podpisem.
