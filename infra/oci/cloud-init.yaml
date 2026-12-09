@@ -1,4 +1,5 @@
 #cloud-config
+timezone: Etc/UTC
 package_update: true
 packages:
   - docker.io

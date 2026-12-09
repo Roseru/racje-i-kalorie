@@ -125,7 +125,7 @@ Po zapisaniu kopii lokalnej upload rozpoczyna się po wznowieniu usług. Zachowa
 
 ### Harmonogram i alerty
 
-1. Na niezależnym monitorze, np. Healthchecks, skonfiguruj dwa osobne URL-e z powiadomieniami do dyżurnego. Pierwszy oczekuje codziennej kopii o 02:10 UTC z zapasem na rzeczywisty czas uploadu. Drugi oczekuje testu o minucie 35 każdej godziny z zapasem na chwilowy błąd sieci lub blokadę magazynu. URL-e są prywatne. Sufiks `/fail` zgłasza błąd od razu. Brak wiadomości wykrywa także wyłączenie hosta lub crona. [Konfiguracja Healthchecks](https://healthchecks.io/docs/)
+1. Na niezależnym monitorze, np. Healthchecks, skonfiguruj dwa osobne URL-e z powiadomieniami do dyżurnego. Pierwszy używa tej samej reguły co cron hosta, `10 2,14 * * *` w UTC, z zapasem na rzeczywisty czas uploadu. Dla docelowego RPO 24 godziny zaplanowano dwa okna oddalone o 12 godzin. Monitor harmonogramu zgłasza już pominięcie jednego okna, a godzinowy test świeżości wykrywa ostatnią potwierdzoną kopię starszą niż 24 godziny. Drugi URL oczekuje testu o minucie 35 każdej godziny z zapasem na chwilowy błąd sieci lub blokadę magazynu. URL-e są prywatne. Sufiks `/fail` zgłasza błąd od razu. Brak wiadomości wykrywa także wyłączenie hosta lub crona. [Konfiguracja Healthchecks](https://healthchecks.io/docs/)
 2. Jako użytkownik wdrożeniowy `ubuntu` uruchom poniższe polecenia z katalogu zweryfikowanego wydania. Użyj trybu UTC na gospodarzu i w monitorze. `backup.env` to prywatny plik Bash z poświadczeniami magazynu, publiczną nazwą hosta, ścieżką prywatnego hasła Restic i oboma URL-ami. Przed pierwszą próbą skonfiguruj odbiornik ewidencji i uzyskaj ACK, ponieważ zadanie harmonogramu go wymaga.
 
    ```bash
