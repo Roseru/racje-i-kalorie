@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import org.jboss.logging.Logger;
 import org.keycloak.Config;
 import org.keycloak.authentication.Authenticator;
 import org.keycloak.authentication.AuthenticatorFactory;
@@ -24,6 +25,7 @@ import org.keycloak.provider.ProviderConfigProperty;
 /** Prove possession before profile validation or account lookup, including existing email addresses. */
 public final class EmailProofAuthenticator implements Authenticator, AuthenticatorFactory {
     private static final String ID = "calorie-registration-email-proof";
+    private static final Logger LOGGER = Logger.getLogger(EmailProofAuthenticator.class);
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final int MAX_GUESSES = 5;
 
@@ -75,6 +77,7 @@ public final class EmailProofAuthenticator implements Authenticator, Authenticat
                     + "Wpisz go w formularzu rejestracji Racje i Kalorie. Kod jest ważny 5 minut. "
                     + "Jeśli rejestracja nie była Twoja, pomiń tę wiadomość.", null);
         } catch (EmailException error) {
+            LOGGER.warn("CALORIE_SMTP_REGISTRATION_SEND_FAILED");
             codes.remove(cooldown);
             show(context, pendingForm, "calorieEmailDeliveryFailed");
             return;

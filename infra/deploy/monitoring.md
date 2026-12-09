@@ -26,7 +26,7 @@ Po awarii porównaj **Transactional → Statistics** w Brevo z wynikiem checku V
 
 Podepnij oba kody wyjścia pod dotychczasowe niezależne powiadomienia z harmonogramu. Ustaw osobny check dla VM i dla Brevo. Powiadomienia powinny docierać niezależnie od SMTP wydania. Użyj co najmniej jednej osobnej próby ścieżki powiadomień po zakończeniu konfiguracji.
 
-Jeśli alerts prowadzi OCI, utwórz temat w **Notifications** i subskrypcję operatora. Potwierdź subskrypcję. Ogranicz dynamiczną grupę do VM i nadaj jej `use metrics` w przedziale z metrykami, ograniczając uprawnienie do `target.metrics.namespace = 'calorie_ops'`. Po skonfigurowaniu OCI CLI z principalem instancji wywołuj poniższy fragment w harmonogramie osobno dla każdej próby. Przekazuje wyłącznie wskaźnik problemu z kodu wyjścia.
+Jeśli alerty obsługuje OCI, utwórz temat w **Notifications** i subskrypcję operatora. Potwierdź subskrypcję. Ogranicz dynamiczną grupę do VM i nadaj jej `use metrics` w przedziale z metrykami, ograniczając uprawnienie do `target.metrics.namespace = 'calorie_ops'`. Po skonfigurowaniu OCI CLI z uwierzytelnieniem tożsamością instancji wywołuj poniższy fragment w harmonogramie osobno dla każdej próby. Przekazuje wyłącznie wskaźnik problemu z kodu wyjścia.
 
 ```bash
 # Ustaw w harmonogramie OCI_REGION i OCI_METRIC_COMPARTMENT na region i OCID przedziału.

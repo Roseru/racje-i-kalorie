@@ -50,10 +50,17 @@ Przygotuj zweryfikowaną domenę nadawczą i poświadczenia do transakcyjnego SM
 
 Z kontenera migracji w prywatnej sieci Compose można wykonać `python /maintenance/configure_smtp.py --private-keycloak --apply`. Skrypt korzysta z poświadczeń operatora `KEYCLOAK_MIGRATION_ADMIN_USERNAME` i `KEYCLOAK_MIGRATION_ADMIN_PASSWORD` oraz tych samych zmiennych SMTP co Keycloak. Po zapisie odczytuje konfigurację zapisaną w realmie. Przy każdym zastosowaniu przekazuje hasło z `runtime.env`, ponieważ Admin API zwraca wartość zamaskowaną i porównanie pól jawnych mogłoby pominąć zmianę hasła. Wywołanie bez `--apply` porównuje dostępne pola bez zapisu. Obie operacje działają bez wysyłania wiadomości.
 
-Z komputera operatora sprawdź konfigurację już zapisaną w realmie. Przygotuj krótkotrwały token Admin API z prawem odczytu tego realmu i wklej go w ukrytym polu terminala. Kontrola sprawdza zestaw wymaganych ustawień SMTP, rejestrację i reset hasła. Keycloak może zwrócić samą maskę hasła, więc wynik uzupełnij próbą dostarczenia.
+Na VM sprawdzaj konfigurację realmu z kontenera migracji przez prywatny interfejs. Przykład poniżej zakłada skonfigurowane polecenie Compose wdrożenia w tablicy `compose`.
+
+```bash
+"${compose[@]}" run --rm --no-deps -T realm-migrate \
+  python /maintenance/configure_smtp.py --private-keycloak
+```
+
+Jeżeli masz zaufany administracyjny origin HTTPS z dostępnym Admin API, możesz też użyć kontroli z komputera operatora. Przygotuj krótkotrwały token z prawem odczytu realmu i wklej go w ukrytym polu terminala. Kontrola sprawdza wymagane ustawienia SMTP, rejestrację i reset hasła. Keycloak zwraca zamaskowane hasło. Dostarczenie potwierdź osobną próbą z publicznego stanowiska.
 
 ```powershell
-python infra/keycloak-native/check_public_mail.py --issuer https://HOST/realms/kalorie --inspect-smtp
+python infra/keycloak-native/check_public_mail.py --issuer https://ADMIN-HOST/realms/kalorie --inspect-smtp
 ```
 
 ### Próba z wydanym Keycloak
