@@ -2,25 +2,21 @@
 
 import argparse
 import hashlib
-import http.client
 import json
 import os
 import re
 import subprocess
-from contextlib import nullcontext
 from pathlib import Path
-from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from play_api import APPLICATION_ID, play_request
 
 
-APPLICATION_ID = "pl.roseru.kalorie.play"
 FILES = {"apk": "Racje-i-Kalorie.apk", "play": "Racje-i-Kalorie.aab"}
 SHA256 = r"[0-9a-f]{64}"
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 GITHUB_REPO = r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+"
 TRACK = r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}"
-GOOGLE = "https://androidpublisher.googleapis.com"
 
 
 def require(condition, message):
@@ -52,38 +48,6 @@ def candidate(directory, channel, revision, version, expected_manifest_sha):
     digest = metadata["artifact_sha256"][artifact.name]
     require(re.fullmatch(SHA256, digest) and sha256(artifact) == digest, f"Unexpected digest for {artifact.name}.")
     return artifact, metadata, digest
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, request, file, code, message, headers, new_url):
-        return None
-
-
-def play_request(method, path, *, payload=None, bundle=None):
-    headers = {
-        "Authorization": "Bearer " + os.environ["PLAY_ACCESS_TOKEN"],
-        "Accept": "application/json",
-    }
-    data = None
-    upload = "/upload" if bundle else ""
-    if bundle:
-        headers["Content-Type"] = "application/octet-stream"
-        headers["Content-Length"] = str(bundle.stat().st_size)
-    elif payload is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(payload).encode()
-    url = f"{GOOGLE}{upload}/androidpublisher/v3/applications/{APPLICATION_ID}/edits{path}"
-    try:
-        with bundle.open("rb") if bundle else nullcontext() as body:
-            request = Request(url, data=body if bundle else data, headers=headers, method=method)
-            with build_opener(NoRedirect).open(request, timeout=180) as response:
-                body = response.read()
-                return json.loads(body) if body else {}
-    except HTTPError as exc:
-        raise ValueError(f"Play API {method} {path} returned HTTP {exc.code}. Check the Play Console.") from None
-    except (OSError, http.client.HTTPException) as exc:
-        raise ValueError(f"Play API {method} {path} did not return a confirmed result. "
-                         "Read the Console or rerun candidate verification before retrying.") from exc
 
 
 def play_release(artifact, metadata, digest, track, status, *, request=play_request):

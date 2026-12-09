@@ -42,7 +42,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deliver-android-release
+  group: android-release-operations
   cancel-in-progress: false
 
 env:
