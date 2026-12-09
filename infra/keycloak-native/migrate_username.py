@@ -12,7 +12,6 @@ import urllib.parse
 import urllib.request
 import uuid
 
-
 USERNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{2,31}")
 CALLBACKS = ("pl.roseru.kalorie:/oauth2redirect", "pl.roseru.kalorie.play:/oauth2redirect")
 REGISTER_PASSWORD = "always_set_password_on_register_form"
@@ -157,6 +156,54 @@ def assign_username(admin, user_id, username, *, apply):
     print("Username assigned to the existing account.")
 
 
+def admin_connection(origin, opener, *, forwarded=None, token=None, refresh_token=None):
+    forwarded = forwarded or {}
+
+    def request(path, update, method):
+        headers = {**forwarded, "Authorization": f"Bearer {token}", "Accept": "application/json"}
+        parameters = {}
+        if update is not None:
+            headers["Content-Type"] = "application/json"
+            parameters.update(data=json.dumps(update).encode(), method=method)
+        operation = urllib.request.Request(origin + "/admin/realms/" + path, headers=headers, **parameters)
+        with opener.open(operation, timeout=30) as response:
+            return json.load(response) if update is None else None
+
+    def admin(path, update=None, *, method="PUT"):
+        nonlocal token
+        if token is None:
+            token = refresh_token()
+        try:
+            return request(path, update, method)
+        except urllib.error.HTTPError as error:
+            if refresh_token is None or error.code != 401:
+                raise
+        token = refresh_token()
+        return request(path, update, method)
+
+    return admin
+
+
+def private_admin():
+    origin = "http://keycloak:8080"
+    forwarded = {"X-Forwarded-Proto": "https"}
+    opener = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
+    credentials = {
+        "username": os.environ.get("KEYCLOAK_MIGRATION_ADMIN_USERNAME"),
+        "password": os.environ.get("KEYCLOAK_MIGRATION_ADMIN_PASSWORD"),
+    }
+    if not all(credentials.values()):
+        raise ValueError("Configure the Keycloak deployment migration administrator.")
+
+    def refresh_token():
+        data = urllib.parse.urlencode({"client_id": "admin-cli", "grant_type": "password", **credentials}).encode()
+        request = urllib.request.Request(origin + "/realms/master/protocol/openid-connect/token", data, forwarded)
+        with opener.open(request, timeout=30) as response:
+            return json.load(response)["access_token"]
+
+    return admin_connection(origin, opener, forwarded=forwarded, refresh_token=refresh_token)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     connection = parser.add_mutually_exclusive_group(required=True)
@@ -175,13 +222,9 @@ def main():
             parser.error("--username must match the registration username rules")
         args.username = args.username.lower()
 
-    forwarded = {}
     if args.private_keycloak:
         if args.ca_file:
             parser.error("--ca-file applies only to --origin")
-        origin = "http://keycloak:8080"
-        forwarded = {"X-Forwarded-Proto": "https"}
-        opener = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
     else:
         parsed = urllib.parse.urlsplit(args.origin)
         if (
@@ -198,46 +241,14 @@ def main():
             NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=args.ca_file))
         )
 
-    def private_token():
-        credentials = {
-            "username": os.environ.get("KEYCLOAK_MIGRATION_ADMIN_USERNAME"),
-            "password": os.environ.get("KEYCLOAK_MIGRATION_ADMIN_PASSWORD"),
-        }
-        if not all(credentials.values()):
-            parser.error("Configure the Keycloak deployment migration administrator")
-        data = urllib.parse.urlencode({"client_id": "admin-cli", "grant_type": "password", **credentials}).encode()
-        request = urllib.request.Request(origin + "/realms/master/protocol/openid-connect/token", data, forwarded)
-        with opener.open(request, timeout=30) as response:
-            return json.load(response)["access_token"]
-
-    def admin_request(path, update, method, access_token):
-        base = origin + "/admin/realms/"
-        headers = {**forwarded, "Authorization": f"Bearer {access_token}", "Accept": "application/json"}
-        request = urllib.request.Request(base + path, headers=headers)
-        if update is not None:
-            request = urllib.request.Request(
-                base + path, json.dumps(update).encode(), {**headers, "Content-Type": "application/json"}, method=method
-            )
-        with opener.open(request, timeout=30) as response:
-            return json.load(response) if update is None else None
-
-    def admin(path, update=None, *, method="PUT"):
-        nonlocal token
-        try:
-            return admin_request(path, update, method, token)
-        except urllib.error.HTTPError as error:
-            if not args.private_keycloak or error.code != 401:
-                raise
-        token = private_token()
-        return admin_request(path, update, method, token)
-
     try:
         if args.private_keycloak:
-            token = private_token()
+            admin = private_admin()
         else:
             token = (getpass.getpass("Keycloak administrator access token: ") if sys.stdin.isatty() else sys.stdin.readline()).strip()
             if not token:
                 parser.error("Provide a Keycloak administrator access token")
+            admin = admin_connection(origin, opener, token=token)
         if args.user_id is None:
             migrate(admin, apply=args.apply)
         else:
