@@ -1,5 +1,6 @@
 pluginManagement {
     repositories {
+        val ciMirror = providers.gradleProperty("CALORIE_CI_MAVEN_MIRROR").orNull == "true"
         exclusiveContent {
             forRepository {
                 maven("https://maven-central.storage-download.googleapis.com/maven2/") {
@@ -8,8 +9,20 @@ pluginManagement {
             }
             filter { includeGroup("com.google.devtools.ksp") }
         }
+        if (ciMirror) {
+            google {
+                content {
+                    includeGroupByRegex("com\\.android(\\..*)?")
+                    includeGroupByRegex("androidx(\\..*)?")
+                    includeGroup("com.google.testing.platform")
+                }
+            }
+            maven("https://maven-central.storage-download.googleapis.com/maven2/") {
+                name = "GoogleCloudMavenCentral"
+            }
+        }
         mavenCentral()
-        google()
+        if (!ciMirror) google()
         gradlePluginPortal()
     }
     resolutionStrategy.eachPlugin {
@@ -21,6 +34,7 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        val ciMirror = providers.gradleProperty("CALORIE_CI_MAVEN_MIRROR").orNull == "true"
         exclusiveContent {
             forRepository {
                 maven("https://maven-central.storage-download.googleapis.com/maven2/") {
@@ -29,8 +43,20 @@ dependencyResolutionManagement {
             }
             filter { includeGroup("com.google.devtools.ksp") }
         }
+        if (ciMirror) {
+            google {
+                content {
+                    includeGroupByRegex("com\\.android(\\..*)?")
+                    includeGroupByRegex("androidx(\\..*)?")
+                    includeGroup("com.google.testing.platform")
+                }
+            }
+            maven("https://maven-central.storage-download.googleapis.com/maven2/") {
+                name = "GoogleCloudMavenCentral"
+            }
+        }
         mavenCentral()
-        google()
+        if (!ciMirror) google()
     }
 }
 rootProject.name = "RacjeKalorie"
