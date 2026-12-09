@@ -16,9 +16,6 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    env:
-      ORG_GRADLE_PROJECT_CALORIE_API_BASE_URL: ${{ vars.CALORIE_API_BASE_URL }}
-      ORG_GRADLE_PROJECT_CALORIE_OIDC_ISSUER: ${{ vars.CALORIE_OIDC_ISSUER }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,16 +29,20 @@ jobs:
         uses: android-actions/setup-android@138b5fb1cf087fdb4c5f3c621466fe304d0cf2e3 # v4.0.3
         with:
           packages: 'platforms;android-36 build-tools;35.0.0'
-      - name: Run unit tests, Android lint and build the debug APK
+      - name: Run unit tests, Android lint and verify the QA APK
         working-directory: android
-        run: bash ../.github/ci/android-gradle.sh :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+        run: |
+          bash ../.github/ci/android-gradle.sh :app:testQaUnitTest :app:lintQa :app:assembleQa
+          python3 ../.github/ci/verify-android-artifact.py app/build/outputs/apk/qa/app-qa.apk \
+            --mode qa --application-id pl.roseru.kalorie.qa --version-code 60 --version-name 1.0.0 \
+            --api-base-url https://calorie-qa.invalid/api/v1 --oidc-issuer https://calorie-qa.invalid/realms/kalorie
       - name: Verify the Play bundle with a temporary QA signature
         working-directory: android
         run: bash ../.github/ci/qa-play-bundle.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: android-debug-${{ github.sha }}
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: android-qa-${{ github.sha }}
+          path: android/app/build/outputs/apk/qa/app-qa.apk
           if-no-files-found: error
           overwrite: true
           retention-days: 7

@@ -34,7 +34,12 @@ object BootstrapProtocol {
 /** Keep the Play and development callbacks distinct when both apps are installed. */
 object AuthReturn {
     fun redirect(applicationId: String): String = when (applicationId) {
-        "pl.roseru.kalorie", "pl.roseru.kalorie.play", "pl.roseru.kalorie.validation" -> "$applicationId:/oauth2redirect"
+        "pl.roseru.kalorie",
+        "pl.roseru.kalorie.play",
+        "pl.roseru.kalorie.validation",
+        "pl.roseru.kalorie.qa",
+        "pl.roseru.kalorie.play.qa",
+        -> "$applicationId:/oauth2redirect"
         else -> throw IllegalArgumentException("Unsupported mobile application")
     }
 }

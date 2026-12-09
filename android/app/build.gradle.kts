@@ -1,4 +1,5 @@
 import java.net.URI
+import java.util.Locale
 import java.util.Properties
 
 plugins {
@@ -12,49 +13,95 @@ val localSettings = Properties().apply {
     val settingsFile = rootProject.file("local.properties")
     if (settingsFile.isFile) settingsFile.inputStream().use { load(it) }
 }
-fun publicSetting(name: String): String =
+fun endpointSetting(name: String): String =
     providers.gradleProperty(name).orNull ?: localSettings.getProperty(name, "")
+
+data class Endpoints(val api: String, val issuer: String) {
+    fun origin(apiProperty: String, issuerProperty: String): URI {
+        val uri = runCatching { URI(api) }.getOrNull()
+        require(uri != null && uri.scheme == "https" && uri.host != null && uri.rawPath == "/api/v1" &&
+            uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null
+        ) { "Set $apiProperty to an HTTPS endpoint ending in /api/v1." }
+        require(issuer == uri.resolve("/realms/kalorie").toASCIIString()) {
+            "$issuerProperty must use the same origin and /realms/kalorie."
+        }
+        return uri
+    }
+}
+
+val publicApiProperty = "CALORIE_API_BASE_URL"
+val publicIssuerProperty = "CALORIE_OIDC_ISSUER"
+val localApiProperty = "CALORIE_LOCAL_API_BASE_URL"
+val localIssuerProperty = "CALORIE_LOCAL_OIDC_ISSUER"
+val publicEndpoints = Endpoints(endpointSetting(publicApiProperty), endpointSetting(publicIssuerProperty))
+val localEndpoints = Endpoints(endpointSetting(localApiProperty), endpointSetting(localIssuerProperty))
+val qaOrigin = "https://calorie-qa.invalid"
+val qaEndpoints = Endpoints("$qaOrigin/api/v1", "$qaOrigin/realms/kalorie")
 
 val uploadStore = providers.environmentVariable("CALORIE_UPLOAD_STORE_FILE").orNull
 val uploadAlias = providers.environmentVariable("CALORIE_UPLOAD_KEY_ALIAS").orNull
 val uploadStorePassword = providers.environmentVariable("CALORIE_UPLOAD_STORE_PASSWORD").orNull
 val uploadKeyPassword = providers.environmentVariable("CALORIE_UPLOAD_KEY_PASSWORD").orNull
-val releaseApi = publicSetting("CALORIE_API_BASE_URL")
-val releaseIssuer = publicSetting("CALORIE_OIDC_ISSUER")
 val appVersionCode = providers.gradleProperty("CALORIE_VERSION_CODE").orNull?.toInt() ?: 60
 val appVersionName = providers.gradleProperty("CALORIE_VERSION_NAME").orNull ?: "1.0.0"
 
-val verifyReleaseSettings = tasks.register("verifyReleaseSettings") {
+val verifyPublicEndpoints = tasks.register("verifyPublicEndpoints") {
     doLast {
-        require(appVersionCode > 59 && appVersionName.isNotBlank()) { "Set a new release version." }
-        val api = URI(releaseApi)
-        val host = api.host.orEmpty().lowercase()
-        require(api.scheme == "https" && api.rawPath == "/api/v1" && api.userInfo == null &&
-            api.rawQuery == null && api.fragment == null && api.port in listOf(-1, 443) &&
-            host.matches(Regex("[a-z0-9][a-z0-9.-]*\\.[a-z]{2,}")) &&
-            listOf(".local", ".localhost", ".internal", ".invalid", ".test", ".example").none(host::endsWith)
-        ) { "CALORIE_API_BASE_URL must use the public HTTPS host and /api/v1." }
-        require(releaseIssuer == api.resolve("/realms/kalorie").toASCIIString()) {
-            "CALORIE_OIDC_ISSUER must match the public host and /realms/kalorie."
+        val api = publicEndpoints.origin(publicApiProperty, publicIssuerProperty)
+        val host = api.host.lowercase(Locale.ROOT)
+        val dnsLabel = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+        val labels = host.split('.')
+        val forbiddenDomains = listOf(
+            "local", "localhost", "localdomain", "internal", "invalid", "test", "example", "onion", "alt", "home.arpa",
+            "example.com", "example.net", "example.org", "sslip.io", "nip.io", "xip.io", "localtest.me", "lvh.me",
+            "traefik.me", "vcap.me", "localhost.direct", "localhost.run", "local.gd", "127-0-0-1.org",
+        )
+        require(publicEndpoints.api == "https://$host/api/v1" && host.length <= 253 && labels.size >= 2 &&
+            labels.all(dnsLabel::matches) && labels.last().matches(Regex("[a-z]{2,63}")) &&
+            forbiddenDomains.none { host == it || host.endsWith(".$it") }
+        ) { "$publicApiProperty must use https://<stable-public-domain>/api/v1." }
+    }
+}
+val verifyLocalEndpoints = tasks.register("verifyLocalEndpoints") {
+    doLast {
+        val api = localEndpoints.origin(localApiProperty, localIssuerProperty)
+        require(api.host in setOf("10.0.2.2", "127.0.0.1", "localhost") && api.port in -1..65535 && api.port != 0) {
+            "$localApiProperty must use localhost, 127.0.0.1 or the Android Emulator host 10.0.2.2."
         }
+    }
+}
+val verifyUploadSigning = tasks.register("verifyUploadSigning") {
+    doLast {
         require(!uploadStore.isNullOrBlank() && file(uploadStore).isFile &&
             listOf(uploadAlias, uploadStorePassword, uploadKeyPassword).all { !it.isNullOrBlank() }) {
             "Configure the four CALORIE_UPLOAD_* signing environment variables."
         }
     }
 }
+val verifyReleaseSettings = tasks.register("verifyReleaseSettings") {
+    dependsOn(verifyPublicEndpoints, verifyUploadSigning)
+    doLast {
+        require(appVersionCode > 59 && appVersionName.isNotBlank()) { "Set a new release version." }
+    }
+}
 
-// Only this one public certificate can be added to a local debug build.
+// Only the explicitly selected local variant can import this certificate.
 val developmentCa = rootProject.file("dev-ca.pem")
 val localTlsResources = layout.buildDirectory.dir("generated/local-tls/res")
-val copyDevelopmentCa = tasks.register<Sync>("copyDevelopmentCa") {
-    from(developmentCa) { into("raw"); rename { "development_ca.pem" } }
-    into(localTlsResources)
-    doFirst {
-        require(developmentCa.readText().trim().matches(
+val verifyDevelopmentCa = tasks.register("verifyDevelopmentCa") {
+    doLast {
+        require(developmentCa.isFile && developmentCa.readText().trim().matches(
             Regex("-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\\s]+-----END CERTIFICATE-----")
-        )) { "dev-ca.pem must contain one public PEM certificate." }
+        )) { "The local build requires android/dev-ca.pem with one public PEM certificate." }
     }
+}
+val copyDevelopmentCa = tasks.register<Sync>("copyDevelopmentCa") {
+    dependsOn(verifyDevelopmentCa)
+    from(developmentCa) {
+        into("raw")
+        rename { "development_ca.pem" }
+    }
+    into(localTlsResources)
 }
 
 android {
@@ -66,13 +113,6 @@ android {
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
-        // Public deployment configuration only. No credentials or client secret in the APK.
-        val issuer = publicSetting("CALORIE_OIDC_ISSUER")
-        require(issuer.none { it == '\n' || it == '\r' || it == '"' || it == '\\' })
-        resValue("string", "oidc_issuer", issuer)
-        val apiBase = publicSetting("CALORIE_API_BASE_URL")
-        require(apiBase.none { it == '\n' || it == '\r' || it == '"' || it == '\\' })
-        resValue("string", "api_base_url", apiBase)
     }
     signingConfigs {
         create("upload") {
@@ -83,18 +123,42 @@ android {
         }
     }
     buildTypes {
-        getByName("release") {
+        fun com.android.build.api.dsl.ApplicationBuildType.useEndpoints(endpoints: Endpoints) {
+            // Values are checked against the selected environment before packaging.
+            resValue("string", "api_base_url", endpoints.api)
+            resValue("string", "oidc_issuer", endpoints.issuer)
+        }
+        val publicDebug = getByName("debug")
+        val publicRelease = getByName("release") {
             applicationIdSuffix = ".play"
             signingConfig = signingConfigs.getByName("upload")
         }
-    }
-    if (developmentCa.isFile) {
-        sourceSets.getByName("debug") {
-            manifest.srcFile("src/localTls/AndroidManifest.xml")
-            res.srcDir("src/localTls/res")
-            res.srcDir(localTlsResources)
+        create("local") {
+            initWith(publicDebug)
+            matchingFallbacks += "debug"
+            useEndpoints(localEndpoints)
         }
-        tasks.matching { it.name == "preDebugBuild" }.configureEach { dependsOn(copyDevelopmentCa) }
+        create("qa") {
+            initWith(publicDebug)
+            applicationIdSuffix = ".qa"
+            matchingFallbacks += "debug"
+            useEndpoints(qaEndpoints)
+        }
+        create("qaRelease") {
+            initWith(publicRelease)
+            applicationIdSuffix = ".play.qa"
+            matchingFallbacks += "release"
+            useEndpoints(qaEndpoints)
+        }
+        publicDebug.isDefault = true
+        publicDebug.useEndpoints(publicEndpoints)
+        publicRelease.useEndpoints(publicEndpoints)
+    }
+    sourceSets {
+        for (name in listOf("qa", "qaRelease")) {
+            getByName(name).java.srcDir("src/release/java")
+        }
+        getByName("local").res.srcDir(localTlsResources)
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -104,7 +168,10 @@ android {
     kotlinOptions { jvmTarget = "17" }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
+tasks.matching { it.name == "preDebugBuild" }.configureEach { dependsOn(verifyPublicEndpoints) }
+tasks.matching { it.name == "preLocalBuild" }.configureEach { dependsOn(copyDevelopmentCa, verifyLocalEndpoints) }
 tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(verifyReleaseSettings) }
+tasks.matching { it.name == "preQaReleaseBuild" }.configureEach { dependsOn(verifyUploadSigning) }
 
 ksp { arg("room.schemaLocation", layout.buildDirectory.dir("room-schemas").get().asFile.path) }
 
