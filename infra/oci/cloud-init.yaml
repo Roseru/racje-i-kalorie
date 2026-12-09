@@ -6,8 +6,11 @@ packages:
   - unzip
   - curl
   - restic
+  - cron
+  - wireguard-tools
   - iptables-persistent
 runcmd:
-  - [systemctl, enable, --now, docker]
+  - [systemctl, enable, --now, docker, cron]
   - [usermod, -aG, docker, ubuntu]
   - [sh, -ec, "for port in 80 443; do iptables -C INPUT -p tcp --dport $port -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p tcp --dport $port -j ACCEPT; done; netfilter-persistent save"]
+  - [sh, -ec, "iptables -C INPUT -p udp --dport 51820 -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p udp --dport 51820 -j ACCEPT; netfilter-persistent save"]

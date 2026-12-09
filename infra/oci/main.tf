@@ -15,7 +15,25 @@ provider "oci" {
 
 variable "region" {
   type        = string
-  description = "Home region of the Always Free tenancy."
+  description = "Frankfurt. This must also be the home region to use Always Free."
+  default     = "eu-frankfurt-1"
+  validation {
+    condition     = var.region == "eu-frankfurt-1"
+    error_message = "Use eu-frankfurt-1 for this stack."
+  }
+}
+
+variable "public_host" {
+  type        = string
+  description = "Stable lowercase DNS name in a zone controlled by the operator."
+  validation {
+    condition = (
+      length(var.public_host) <= 253 &&
+      can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])$", var.public_host)) &&
+      alltrue([for suffix in ["sslip.io", "nip.io", "xip.io"] : var.public_host != suffix && !endswith(var.public_host, ".${suffix}")])
+    )
+    error_message = "Supply a permanent, operator-controlled DNS hostname without a port, path or trailing dot."
+  }
 }
 variable "compartment_ocid" {
   type = string
@@ -40,6 +58,16 @@ variable "availability_domain" {
   type        = string
   default     = ""
   description = "Optional full name of an availability domain in the home region."
+}
+
+variable "app_ocpus" {
+  type        = number
+  description = "Choose 1 before provisioning when a second Always Free A1 must share the tenancy quota."
+  default     = 2
+  validation {
+    condition     = contains([1, 2], var.app_ocpus)
+    error_message = "Choose 1 or 2 OCPUs for the application VM."
+  }
 }
 
 data "oci_identity_availability_domains" "available" {
@@ -92,6 +120,16 @@ resource "oci_core_security_list" "app" {
       }
     }
   }
+  # GitHub-hosted promotion runners have changing public addresses. WireGuard
+  # authenticates peers before the tunnel exposes SSH.
+  ingress_security_rules {
+    protocol = "17"
+    source   = "0.0.0.0/0"
+    udp_options {
+      min = 51820
+      max = 51820
+    }
+  }
   ingress_security_rules {
     protocol = "1"
     source   = "0.0.0.0/0"
@@ -115,7 +153,7 @@ resource "oci_core_instance" "app" {
   display_name        = "racje-i-kalorie"
   shape               = "VM.Standard.A1.Flex"
   shape_config {
-    ocpus         = 2
+    ocpus         = var.app_ocpus
     memory_in_gbs = 8
   }
   source_details {
@@ -140,6 +178,9 @@ resource "oci_core_instance" "app" {
 output "public_ipv4" {
   value = oci_core_instance.app.public_ip
 }
-output "demo_hostname" {
-  value = "${replace(oci_core_instance.app.public_ip, ".", "-")}.sslip.io"
+output "public_host" {
+  value = var.public_host
+}
+output "oidc_issuer" {
+  value = "https://${var.public_host}/realms/kalorie"
 }

@@ -40,12 +40,21 @@ case "$action" in
     [[ $# == 1 ]] || usage
     backup="$(realpath -e "$1")"
     check_snapshot "$backup"
+    backup_at="$(cat "$backup/BACKUP_AT")"
+    [[ "$backup_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
+    backup_time="$(date -u -d "$backup_at" '+%F %T')"
     files=(SHA256SUMS "${snapshot_files[@]}")
     for index in "${!files[@]}"; do
       files[$index]="$backup/${files[$index]}"
     done
-    restic --json backup "${group[@]}" "${files[@]}" |
-      python3 "$script_dir/restic_receipt.py" upload "$backup/SHA256SUMS"
+    # Restic can save a partial snapshot on a failed upload. Give it the
+    # operational tag only after the backup command has succeeded.
+    original="$(TZ=UTC restic --json backup --host "$PUBLIC_HOST" --tag calorie-upload-pending \
+      --time "$backup_time" "${files[@]}" |
+      python3 "$script_dir/restic_receipt.py" staged)"
+    restic tag --set calorie-state "$original" >&2
+    restic --json snapshots "${group[@]}" |
+      python3 "$script_dir/restic_receipt.py" upload "$backup/SHA256SUMS" "$original"
     ;;
   download)
     [[ $# == 2 && "$1" =~ ^[0-9a-f]{8,64}$ ]] || usage
