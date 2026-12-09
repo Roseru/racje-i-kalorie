@@ -100,6 +100,8 @@ def promote(args, bundle):
         "-o",
         "BatchMode=yes",
         "-o",
+        "IdentitiesOnly=yes",
+        "-o",
         "ConnectTimeout=15",
         "-i",
         str(args.identity.resolve(strict=True)),
