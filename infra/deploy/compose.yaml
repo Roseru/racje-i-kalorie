@@ -97,14 +97,15 @@ services:
       KC_HOSTNAME: https://${PUBLIC_HOST}
       KC_HTTP_ENABLED: "true"
       KC_PROXY_HEADERS: xforwarded
-      CALORIE_SMTP_HOST: ${CALORIE_SMTP_HOST:-}
-      CALORIE_SMTP_PORT: ${CALORIE_SMTP_PORT:-587}
-      CALORIE_SMTP_FROM: ${CALORIE_SMTP_FROM:?Set the Keycloak realm sender email address}
-      CALORIE_SMTP_AUTH: ${CALORIE_SMTP_AUTH:-true}
-      CALORIE_SMTP_USER: ${CALORIE_SMTP_USER:-}
-      CALORIE_SMTP_PASSWORD: ${CALORIE_SMTP_PASSWORD:-}
-      CALORIE_SMTP_STARTTLS: ${CALORIE_SMTP_STARTTLS:-true}
-      CALORIE_SMTP_SSL: ${CALORIE_SMTP_SSL:-false}
+      <<: &realm-smtp
+        CALORIE_SMTP_HOST: ${CALORIE_SMTP_HOST:-}
+        CALORIE_SMTP_PORT: ${CALORIE_SMTP_PORT:-587}
+        CALORIE_SMTP_FROM: ${CALORIE_SMTP_FROM:?Set the Keycloak realm sender email address}
+        CALORIE_SMTP_AUTH: ${CALORIE_SMTP_AUTH:-true}
+        CALORIE_SMTP_USER: ${CALORIE_SMTP_USER:-}
+        CALORIE_SMTP_PASSWORD: ${CALORIE_SMTP_PASSWORD:-}
+        CALORIE_SMTP_STARTTLS: ${CALORIE_SMTP_STARTTLS:-true}
+        CALORIE_SMTP_SSL: ${CALORIE_SMTP_SSL:-false}
     networks: [edge, data]
     healthcheck:
       test:
@@ -126,11 +127,13 @@ services:
     profiles: [maintenance]
     command: ["python", "/maintenance/migrate_username.py", "--private-keycloak"]
     environment:
+      <<: *realm-smtp
       KEYCLOAK_MIGRATION_ADMIN_USERNAME: ${KEYCLOAK_MIGRATION_ADMIN_USERNAME:-${KC_BOOTSTRAP_ADMIN_USERNAME}}
       KEYCLOAK_MIGRATION_ADMIN_PASSWORD: ${KEYCLOAK_MIGRATION_ADMIN_PASSWORD:-${KC_BOOTSTRAP_ADMIN_PASSWORD}}
     networks: [data]
     volumes:
       - ../keycloak-native/migrate_username.py:/maintenance/migrate_username.py:ro
+      - ../keycloak-native/configure_smtp.py:/maintenance/configure_smtp.py:ro
 
   proxy:
     image: ${CALORIE_CADDY_IMAGE:-caddy:2.11.7-alpine@sha256:e70b164da81ef698b3ad19af799ea6086ce6d9e48ed4079eb9fe26f6fbf14ee5}

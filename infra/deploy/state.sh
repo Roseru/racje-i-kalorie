@@ -141,6 +141,10 @@ SQL
     echo "The deletion ledger has no confirmed snapshot prefix. Deliver the pending records before taking a recoverable backup." >&2
     return 1
   fi
+  if [[ "${CALORIE_REQUIRE_LEDGER_ACK:-0}" == 1 && "$coverage" != acknowledged ]]; then
+    echo "This backup requires an acknowledged deletion ledger prefix." >&2
+    return 1
+  fi
   printf '%s\n' "$coverage" > "$staging/LEDGER_COVERAGE"
   # PostgreSQL backups include role grants and password hashes. Keep them private.
   "${compose[@]}" exec -T postgres pg_dumpall --no-password --globals-only -U postgres \

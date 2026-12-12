@@ -1,8 +1,18 @@
-name: Prepare signed Play release draft
+name: Prepare signed Android release candidate
+run-name: ${{ inputs.operation }} · Android ${{ inputs.version_name }}
 
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: Build with a local app signing key, stage only the AAB, or fetch the Play-signed APK
+        type: choice
+        required: true
+        default: owner-key
+        options:
+          - owner-key
+          - stage-play-upload
+          - finalize-play-generated
       revision:
         description: Full commit SHA approved for this candidate
         required: true
@@ -19,30 +29,38 @@ on:
         description: New Google Play versionCode
         required: true
         type: string
+      upload_manifest_sha256:
+        description: Approved PLAY-UPLOAD.json SHA-256, required when finalizing a Play-signed APK
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: prepare-play-release
+  group: android-release-operations
   cancel-in-progress: false
 
 jobs:
   signed-draft:
     runs-on: ubuntu-24.04
     environment: google-play-release
-    timeout-minutes: 40
+    timeout-minutes: 50
     permissions:
       actions: read
       contents: write
+      id-token: write
     env:
       ORG_GRADLE_PROJECT_CALORIE_API_BASE_URL: ${{ vars.CALORIE_API_BASE_URL }}
       ORG_GRADLE_PROJECT_CALORIE_OIDC_ISSUER: ${{ vars.CALORIE_OIDC_ISSUER }}
       ORG_GRADLE_PROJECT_CALORIE_VERSION_CODE: ${{ inputs.version_code }}
       ORG_GRADLE_PROJECT_CALORIE_VERSION_NAME: ${{ inputs.version_name }}
       CALORIE_UPLOAD_CERT_SHA256: ${{ vars.CALORIE_UPLOAD_CERT_SHA256 }}
+      CALORIE_APP_SIGNING_CERT_SHA256: ${{ vars.CALORIE_APP_SIGNING_CERT_SHA256 }}
       APPROVED_REVISION: ${{ inputs.revision }}
       BACKEND_RUN: ${{ inputs.backend_run }}
+      OPERATION: ${{ inputs.operation }}
+      PLAY_UPLOAD_MANIFEST_SHA256: ${{ inputs.upload_manifest_sha256 }}
     steps:
       - name: Verify the selected release revision
         run: |
@@ -51,19 +69,33 @@ jobs:
           [[ "$BACKEND_RUN" =~ ^[1-9][0-9]*$ ]]
           [[ "$ORG_GRADLE_PROJECT_CALORIE_VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$ORG_GRADLE_PROJECT_CALORIE_VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]]
+          (( ORG_GRADLE_PROJECT_CALORIE_VERSION_CODE > 59 &&
+             ORG_GRADLE_PROJECT_CALORIE_VERSION_CODE <= 2100000000 ))
+          if [[ "$OPERATION" == finalize-play-generated ]]; then
+            [[ "$PLAY_UPLOAD_MANIFEST_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          else
+            [[ -z "$PLAY_UPLOAD_MANIFEST_SHA256" ]]
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Require an unused release tag
+      - name: Require an unused release tag and version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="refs/tags/v$ORG_GRADLE_PROJECT_CALORIE_VERSION_NAME"
-          if git ls-remote --exit-code --tags origin "$tag"; then
-            echo "Release tag already exists: $tag" >&2
-            exit 1
-          else
-            [[ $? == 2 ]]
+          tags=("v$ORG_GRADLE_PROJECT_CALORIE_VERSION_NAME")
+          if [[ "$OPERATION" != finalize-play-generated ]]; then
+            tags+=("play-upload-v$ORG_GRADLE_PROJECT_CALORIE_VERSION_NAME")
           fi
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          for tag in "${tags[@]}"; do
+            refs="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')"
+            if grep -Fxq "refs/tags/$tag" <<< "$refs" || grep -Fxq "$tag" <<< "$releases"; then
+              echo "Release tag or draft already exists: $tag" >&2
+              exit 1
+            fi
+          done
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
@@ -72,42 +104,95 @@ jobs:
       - uses: android-actions/setup-android@138b5fb1cf087fdb4c5f3c621466fe304d0cf2e3 # v4.0.3
         with:
           packages: 'platforms;android-36 build-tools;35.0.0'
-      - name: Build and verify the upload-signed Android App Bundle
+      - name: Build and verify signatures on the selected Android files
+        if: inputs.operation != 'finalize-play-generated'
         working-directory: android
         env:
           CALORIE_UPLOAD_STORE_BASE64: ${{ secrets.CALORIE_UPLOAD_STORE_BASE64 }}
           CALORIE_UPLOAD_STORE_PASSWORD: ${{ secrets.CALORIE_UPLOAD_STORE_PASSWORD }}
           CALORIE_UPLOAD_KEY_ALIAS: ${{ secrets.CALORIE_UPLOAD_KEY_ALIAS }}
           CALORIE_UPLOAD_KEY_PASSWORD: ${{ secrets.CALORIE_UPLOAD_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          umask 077
-          export CALORIE_UPLOAD_STORE_FILE
-          CALORIE_UPLOAD_STORE_FILE="$(mktemp "$RUNNER_TEMP/calorie-upload.XXXXXXXX")"
-          trap 'rm -f -- "$CALORIE_UPLOAD_STORE_FILE"' EXIT
-          [[ -n "$CALORIE_UPLOAD_STORE_BASE64" ]]
-          printf '%s' "$CALORIE_UPLOAD_STORE_BASE64" | base64 --decode > "$CALORIE_UPLOAD_STORE_FILE"
-          unset CALORIE_UPLOAD_STORE_BASE64
-          bash ../.github/ci/android-gradle.sh :app:bundleRelease
-          bundle=app/build/outputs/bundle/release/app-release.aab
-          expected="${CALORIE_UPLOAD_CERT_SHA256//:/}"
-          [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]]
-          jarsigner -J-Duser.language=en -verify "$bundle" > "$RUNNER_TEMP/calorie-signature.log"
-          grep -Fxq 'jar verified.' "$RUNNER_TEMP/calorie-signature.log"
-          actual="$(keytool -J-Duser.language=en -printcert -jarfile "$bundle" |
-            awk '/SHA256:/{gsub(/:/, "", $2); print $2}')"
-          [[ "${actual^^}" == "${expected^^}" ]]
-          mkdir "$RUNNER_TEMP/candidate"
-          cp "$bundle" "$RUNNER_TEMP/candidate/Racje-i-Kalorie.aab"
-      - name: Assemble verified release files
+          CALORIE_APP_SIGNING_STORE_BASE64: ${{ inputs.operation == 'owner-key' && secrets.CALORIE_APP_SIGNING_STORE_BASE64 || '' }}
+          CALORIE_APP_SIGNING_STORE_PASSWORD: ${{ inputs.operation == 'owner-key' && secrets.CALORIE_APP_SIGNING_STORE_PASSWORD || '' }}
+          CALORIE_APP_SIGNING_KEY_ALIAS: ${{ inputs.operation == 'owner-key' && secrets.CALORIE_APP_SIGNING_KEY_ALIAS || '' }}
+          CALORIE_APP_SIGNING_KEY_PASSWORD: ${{ inputs.operation == 'owner-key' && secrets.CALORIE_APP_SIGNING_KEY_PASSWORD || '' }}
+        run: bash ../.github/ci/android-release-sign.sh "$RUNNER_TEMP/candidate" "$OPERATION"
+      - name: Retrieve the staged AAB and its approval record
+        if: inputs.operation == 'finalize-play-generated'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION_NAME: ${{ inputs.version_name }}
-          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          gh release download "play-upload-v$ORG_GRADLE_PROJECT_CALORIE_VERSION_NAME" --repo "$GITHUB_REPOSITORY" \
+            --pattern PLAY-UPLOAD.json --pattern Racje-i-Kalorie.aab --dir "$RUNNER_TEMP/candidate"
+      - name: Authenticate to read the Play bundle and generated APK
+        if: inputs.operation == 'finalize-play-generated'
+        id: generated-apk-auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.CALORIE_PLAY_WIF_PROVIDER }}
+          service_account: ${{ vars.CALORIE_PLAY_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          create_credentials_file: false
+      - name: Match the uploaded AAB and fetch the universal APK signed by Play
+        if: inputs.operation == 'finalize-play-generated'
+        env:
+          PLAY_ACCESS_TOKEN: ${{ steps.generated-apk-auth.outputs.access_token }}
+        run: |
+          python3 .github/ci/prepare-release.py "$RUNNER_TEMP/candidate" --operation fetch-play-apk
+      - name: Verify the compiled production Android packages and public HTTPS
         run: |
           set -euo pipefail
-          python3 .github/ci/prepare-release.py "$RUNNER_TEMP/candidate"
+          bash .github/ci/setup-bundletool.sh "$RUNNER_TEMP/bundletool.jar"
+          artifacts=("$RUNNER_TEMP/candidate/Racje-i-Kalorie.aab")
+          if [[ "$OPERATION" != stage-play-upload ]]; then
+            artifacts+=("$RUNNER_TEMP/candidate/Racje-i-Kalorie.apk")
+          fi
+          python3 .github/ci/verify-android-artifact.py \
+            "${artifacts[@]}" \
+            --application-id pl.roseru.kalorie.play --mode production --bundletool "$RUNNER_TEMP/bundletool.jar" \
+            --version-code "$ORG_GRADLE_PROJECT_CALORIE_VERSION_CODE" \
+            --version-name "$ORG_GRADLE_PROJECT_CALORIE_VERSION_NAME" \
+            --api-base-url "$ORG_GRADLE_PROJECT_CALORIE_API_BASE_URL" \
+            --oidc-issuer "$ORG_GRADLE_PROJECT_CALORIE_OIDC_ISSUER"
+      - name: Preserve the approved AAB in an unpublished staging draft
+        if: inputs.operation == 'stage-play-upload'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/candidate"
+          python3 .github/ci/prepare-release.py "$candidate" --operation stage-play-upload
+          gh release create "play-upload-v$ORG_GRADLE_PROJECT_CALORIE_VERSION_NAME" --draft --target "$GITHUB_SHA" \
+            --title "Racje i Kalorie AAB staging $ORG_GRADLE_PROJECT_CALORIE_VERSION_NAME" \
+            --notes "Verified upload-signed AAB for Play Console. APK finalization requires the approved PLAY-UPLOAD.json SHA-256." \
+            "$candidate/Racje-i-Kalorie.aab" "$candidate/PLAY-UPLOAD.json" "$candidate/SHA256SUMS"
+          printf 'Upload-signed AAB staged for Play. Finalize after Play generates the universal APK.\n\n' >> "$GITHUB_STEP_SUMMARY"
+          cat "$candidate/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
+      - name: Enable the Android emulator on the CI runner
+        if: inputs.operation != 'stage-play-upload'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install the signed APK and open public registration
+        if: inputs.operation != 'stage-play-upload'
+        uses: reactivecircus/android-emulator-runner@69c8581131285561115a2e413eb0037446bdc2d6 # v2.35.0
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: python3 .github/ci/check-registration-screen.py "$RUNNER_TEMP/candidate/Racje-i-Kalorie.apk" --application-id pl.roseru.kalorie.play
+      - name: Assemble verified release files
+        if: inputs.operation != 'stage-play-upload'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/ci/prepare-release.py "$RUNNER_TEMP/candidate" --operation "$OPERATION"
       - name: Create the unpublished GitHub release draft
+        if: inputs.operation != 'stage-play-upload'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION_NAME: ${{ inputs.version_name }}
@@ -116,5 +201,8 @@ jobs:
           set -euo pipefail
           gh release create "v$VERSION_NAME" --draft --target "$GITHUB_SHA" \
             --title "Racje i Kalorie $VERSION_NAME (Play $VERSION_CODE)" \
-            --notes "Android App Bundle for Play and verified ARM64 backend. Exact SHA and provenance are in RELEASE.json." \
-            "$RUNNER_TEMP"/candidate/*
+            --notes "Signed APK, upload-signed AAB and verified ARM64 backend. Exact SHA, artifacts and fingerprints are in RELEASE.json and SHA256SUMS." \
+            "$RUNNER_TEMP/candidate/Racje-i-Kalorie.apk" "$RUNNER_TEMP/candidate/Racje-i-Kalorie.aab" \
+            "$RUNNER_TEMP/candidate/RELEASE.json" "$RUNNER_TEMP/candidate/SHA256SUMS" \
+            "$RUNNER_TEMP/candidate/calorie-arm64-$GITHUB_SHA.zip"
+          grep '  RELEASE.json$' "$RUNNER_TEMP/candidate/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"

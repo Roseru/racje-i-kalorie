@@ -22,6 +22,9 @@ export PUBLIC_OPERATOR_NAME='Release smoke test'
 export CATALOG_PAGE_TOKEN_SECRET
 CATALOG_PAGE_TOKEN_SECRET="$(printf '%064d' 1)"
 
+python3 -m unittest discover -s infra/keycloak-native -p 'test_*.py'
+python3 -m unittest discover -s infra/deploy -p 'test_monitor_signals.py'
+
 work="$(mktemp -d "${CALORIE_SMOKE_WORK_ROOT:-/tmp}/calorie.XXXXXXXX")"
 run_token="$(basename "$work" | tr '[:upper:]' '[:lower:]' | tr -cd '[:alnum:]')"
 source_project="calorie-rehearsal-release-$run_token"
@@ -161,6 +164,22 @@ if [[ "${CALORIE_SMOKE_NATIVE_AUTH:-false}" == true ]]; then
     --mailpit http://127.0.0.1:39480
 fi
 
+# Exercise updates to the existing realm on the private Compose network. These
+# fixture addresses cannot receive mail, and applying settings sends no mail.
+CALORIE_GATEWAY_DIR="$source_gateway" close_gateway
+verify_closed_gateway "${compose[@]}"
+[[ "$("${http[@]}" -o /dev/null -w '%{http_code}' "$origin/admin/")" == 503 ]]
+smtp_configuration=("${compose[@]}" run --rm --no-deps -T
+  -e CALORIE_SMTP_HOST=smtp.example.invalid -e CALORIE_SMTP_PORT=587
+  -e CALORIE_SMTP_FROM=release@example.invalid -e CALORIE_SMTP_AUTH=true
+  -e CALORIE_SMTP_USER=release-smoke -e CALORIE_SMTP_PASSWORD=synthetic-smoke
+  -e CALORIE_SMTP_STARTTLS=true -e CALORIE_SMTP_SSL=false
+  realm-migrate python /maintenance/configure_smtp.py --private-keycloak)
+"${smtp_configuration[@]}" --apply
+"${smtp_configuration[@]}" --apply
+[[ "$("${smtp_configuration[@]}")" == 'Realm SMTP fields match the deployment.'* ]]
+echo "Existing realm SMTP configured and rechecked with external ingress closed."
+
 source .github/ci/verify-restore.sh
 
 if [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch || "${GITHUB_EVENT_NAME:-}" == push ]]; then
@@ -172,7 +191,11 @@ if [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch || "${GITHUB_EVENT_NAME:-}" 
   mkdir -p "release/$(dirname "$catalog")"
   cp "$catalog" "release/$catalog"
   cp infra/deploy/{compose.yaml,compose.restore.yaml,Caddyfile,deploy.sh,state.sh,backup.sh,restore.sh,preflight.py,probe_candidate.py,monitor.py,offsite.sh,restic_receipt.py,promote.py,.env.example} release/infra/deploy/
-  cp infra/keycloak-native/migrate_username.py release/infra/keycloak-native/
+  cp infra/deploy/{README.md,RUNNER.md,runner-tunnel.sh,hetzner.md,ledger-host.md,backup-job.sh,backup.env.example,backup.crontab.example} release/infra/deploy/
+  cp infra/deploy/{monitor_signals.py,read_ai_queue.py,monitoring.md} release/infra/deploy/
+  mkdir release/infra/oci
+  cp infra/oci/{README.md,main.tf,cloud-init.yaml,.terraform.lock.hcl} release/infra/oci/
+  cp infra/keycloak-native/{migrate_username.py,configure_smtp.py,check_public_mail.py,check_native_auth.py} release/infra/keycloak-native/
   cp infra/local/{init-db.sh,provision_ai_worker.py,provision_deletion_operator.py,provision-deletion-operator.sql,provision_deletion_exporter.py,provision-deletion-exporter.sql,configure_deletion_ledger.py} release/infra/local/
   mkdir -p release/infra/integration/ledger
   cp infra/integration/ledger_receiver.py release/infra/integration/

@@ -52,6 +52,8 @@ mv -T -- "$pending.pending" "$pending"
   import --input /seed/base-pl.1.json.gz.bin
 "${compose[@]}" up -d --wait --wait-timeout 240 keycloak
 migrate_realm
+"${compose[@]}" run --rm --no-deps -T realm-migrate \
+  python /maintenance/configure_smtp.py --private-keycloak --apply
 "${compose[@]}" up -d --wait --wait-timeout 240 api keycloak proxy
 
 retry=(curl --fail --silent --show-error --retry 20 --retry-delay 3 --retry-all-errors

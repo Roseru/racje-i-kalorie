@@ -2,11 +2,11 @@
 
 Dziennik posiłków i racji na Androida. Użytkownik może prowadzić dziennik offline, wybierać produkty i racje MRE, zapisywać porcje oraz przeglądać podsumowania. Dane dziennika przechowuje Room. Dla kont użytkowników aplikacja obsługuje synchronizację z backendem FastAPI i PostgreSQL.
 
-[Przekazanie projektu — architektura, stan i weryfikacja](AGENTS.md) · [Materiały do Google Play](store/pl-PL/karta.md)
+[Architektura i weryfikacja](AGENTS.md) · [Materiały do Google Play](store/pl-PL/karta.md) · [Podpisane wydanie APK i AAB](store/WYDANIE.md)
 
 ## Android
 
-Otwórz folder `android` w Android Studio z JDK 21, Android SDK Platform 36 i Build Tools 35.0.0. Wybierz moduł `app` i emulator z Androidem 8.0 lub nowszym. Wersję debug możesz też zbudować z katalogu `android`:
+Otwórz folder `android` w Android Studio z JDK 21, Android SDK Platform 36 i Build Tools 35.0.0. Wybierz moduł `app` i emulator z Androidem 8.0 lub nowszym. Ustaw w ignorowanym `android/local.properties` publiczne adresy HTTPS w polach `CALORIE_API_BASE_URL` (ścieżka `/api/v1`) i `CALORIE_OIDC_ISSUER` (ścieżka `/realms/kalorie`) na tej samej stałej domenie. W Android Studio wybierz wariant `debug` i naciśnij Run. Z katalogu `android` dostępne są też polecenia:
 
 ```powershell
 .\gradlew.bat :app:assembleDebug
@@ -14,7 +14,7 @@ adb devices
 adb -s NUMER_EMULATORA install app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Dziennik gościa działa od razu. Do logowania i synchronizacji dopisz w ignorowanym przez Git `android/local.properties` adres HTTPS `CALORIE_API_BASE_URL` z końcówką `/api/v1` i adres wystawcy `CALORIE_OIDC_ISSUER`. Parametry `-P` lub właściwości Gradle o tych samych nazwach mają pierwszeństwo. Serwer tożsamości musi obsługiwać skonfigurowanego klienta OIDC i callback aplikacji. Jeśli izolowane środowisko ma lokalny CA, plik `android/dev-ca.pem` z jednym publicznym certyfikatem CA dołącza to zaufanie wyłącznie w kompilacji debug.
+Aplikacja przechowuje dziennik gościa na urządzeniu. Konto w domenie wdrożenia umożliwia synchronizację. Do pracy nad kodem bez publicznych usług CI używa osobnego wariantu `qa`. Laboratorium z lokalnym certyfikatem i pocztą testową uruchamia się jawnie przez `:app:assembleLocal` z parametrami `CALORIE_LOCAL_API_BASE_URL` i `CALORIE_LOCAL_OIDC_ISSUER`. Wariant publiczny wymaga prawidłowych adresów już podczas kompilacji.
 
 ### Wydanie Android App Bundle
 
@@ -30,7 +30,9 @@ Wynikiem jest `app/build/outputs/bundle/release/app-release.aab`. Za każdym raz
 
 ## Konta demonstracyjne
 
-Operator może utworzyć zwykłe konto w realmie demonstracyjnym poleceniem `uv run --python 3.13 python tools/create_demo_account.py --issuer https://HOST/realms/kalorie --verified-demo-email`. Skrypt pyta w terminalu o dane konta i poświadczenia operatora Keycloak. Flaga `--verified-demo-email` wymaga fikcyjnego adresu w domenie `.invalid` i oznacza go jako zweryfikowany dla próby logowania. Jedyna rola tych kont w API to `calorie-api:user`. Podaj uczestnikom ich własne adresy i hasła poza Git. Opcje `--admin-url` i `--ca-file` pomagają podłączyć skrypt do lokalnego Keycloak przez zweryfikowane HTTPS.
+Na publicznym serwerze uczestnik rejestruje w aplikacji swój e-mail, nazwę i hasło, potwierdza kod z własnej skrzynki i loguje się nazwą lub e-mailem.
+
+Do izolowanej próby operator może utworzyć zwykłe konto w realmie demonstracyjnym poleceniem `uv run --python 3.13 python tools/create_demo_account.py --issuer https://HOST/realms/kalorie --verified-demo-email`. Skrypt pyta w terminalu o dane konta i poświadczenia operatora Keycloak. Flaga `--verified-demo-email` wymaga fikcyjnego adresu w domenie `.invalid` i oznacza go jako zweryfikowany dla próby logowania. Jedyna rola tych kont w API to `calorie-api:user`. Podaj uczestnikom ich własne adresy i hasła poza Git. Opcje `--admin-url` i `--ca-file` pomagają podłączyć skrypt do lokalnego Keycloak przez zweryfikowane HTTPS.
 
 ## Backend
 
@@ -48,7 +50,7 @@ uv run uvicorn calorie_app.main:create_app --factory --host 127.0.0.1 --port 800
 
 Stan usługi sprawdzisz przez `/health/live` i `/health/ready`. Dla chronionych operacji skonfiguruj po stronie API zaufane `OIDC_ISSUER` i `OIDC_JWKS_URL`. [Kontrakt API](backend/openapi.json).
 
-Publiczny host z HTTPS, Keycloak i bazą PostgreSQL możesz uruchomić z przetestowanego artefaktu ARM64. [Instrukcja CI/CD i wdrożenia](infra/deploy/README.md).
+Publiczny host z HTTPS, Keycloak i bazą PostgreSQL możesz uruchomić z przetestowanego artefaktu ARM64. [Instrukcja wdrożenia](infra/deploy/README.md) · [Wdrożenie przez GitHub Actions i dostęp operatora](infra/deploy/RUNNER.md).
 
 ## OpenAI
 

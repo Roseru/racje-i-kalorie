@@ -1,0 +1,140 @@
+name: Deliver approved Android candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Check a candidate, publish its APK, or deliver its AAB to Play
+        required: true
+        type: choice
+        options:
+          - verify-apk
+          - verify-play
+          - publish-apk
+          - deliver-play
+      revision:
+        description: Exact approved source SHA, also the SHA of this workflow run
+        required: true
+        type: string
+      version_name:
+        description: Version X.Y.Z from the private release draft
+        required: true
+        type: string
+      manifest_sha256:
+        description: Approved RELEASE.json SHA-256 from the preparation workflow
+        required: true
+        type: string
+      track:
+        description: Exact Play track ID for Play operations
+        required: true
+        default: internal
+        type: string
+      play_status:
+        description: Stage a draft or send a completed release to the selected track
+        required: true
+        default: draft
+        type: choice
+        options:
+          - draft
+          - completed
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-operations
+  cancel-in-progress: false
+
+env:
+  OPERATION: ${{ inputs.operation }}
+  APPROVED_REVISION: ${{ inputs.revision }}
+  VERSION_NAME: ${{ inputs.version_name }}
+  MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+  PLAY_TRACK: ${{ inputs.track }}
+  PLAY_STATUS: ${{ inputs.play_status }}
+
+jobs:
+  verify-or-deliver-play:
+    if: inputs.operation != 'publish-apk'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: ${{ (inputs.operation == 'deliver-play' && (inputs.track == 'production' && 'google-play-production' || 'google-play-delivery')) || 'android-delivery-verification' }}
+    permissions:
+      contents: write # GitHub requires push access to see draft releases.
+      id-token: write
+    steps:
+      - &require-candidate
+        name: Require exact candidate inputs
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_TYPE" == branch && "$GITHUB_SHA" == "$APPROVED_REVISION" ]]
+          [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$MANIFEST_SHA256" =~ ^[a-f0-9]{64}$ ]]
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &verify-candidate
+        name: Retrieve and verify the approved private release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "$OPERATION" in
+            verify-apk|publish-apk) channel=apk; asset=Racje-i-Kalorie.apk ;;
+            verify-play|deliver-play) channel=play; asset=Racje-i-Kalorie.aab ;;
+            *) exit 1 ;;
+          esac
+          gh release download "v$VERSION_NAME" --repo "$GITHUB_REPOSITORY" \
+            --pattern RELEASE.json --pattern "$asset" --dir "$RUNNER_TEMP/candidate"
+          python3 .github/ci/deliver-release.py "$channel" "$RUNNER_TEMP/candidate" \
+            --version "$VERSION_NAME" --revision "$APPROVED_REVISION" --manifest-sha256 "$MANIFEST_SHA256" \
+            --track "$PLAY_TRACK" --status "$PLAY_STATUS"
+      - name: Authenticate to the Google Play API for this track
+        if: inputs.operation == 'deliver-play'
+        id: play-auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.CALORIE_PLAY_WIF_PROVIDER }}
+          service_account: ${{ vars.CALORIE_PLAY_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          create_credentials_file: false
+      - name: Deliver the approved AAB and capture Play's response
+        if: inputs.operation == 'deliver-play'
+        env:
+          PLAY_ACCESS_TOKEN: ${{ steps.play-auth.outputs.access_token }}
+          CALORIE_PLAY_TRACKS: ${{ vars.CALORIE_PLAY_TRACKS }}
+        run: |
+          python3 .github/ci/deliver-release.py play "$RUNNER_TEMP/candidate" --execute \
+            --version "$VERSION_NAME" --revision "$APPROVED_REVISION" --manifest-sha256 "$MANIFEST_SHA256" \
+            --track "$PLAY_TRACK" --status "$PLAY_STATUS"
+      - &store-evidence
+        name: Store delivery evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-delivery-${{ github.run_id }}
+          path: ${{ runner.temp }}/candidate/delivery.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+  publish-apk:
+    if: inputs.operation == 'publish-apk'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: android-public-download
+    permissions:
+      contents: write
+    steps:
+      - *require-candidate
+      - *checkout
+      - *verify-candidate
+      - name: Publish the approved APK and verify anonymous download
+        env:
+          GH_TOKEN: ${{ secrets.CALORIE_PUBLIC_DOWNLOAD_TOKEN || github.token }}
+          CALORIE_PUBLIC_DOWNLOAD_REPO: ${{ vars.CALORIE_PUBLIC_DOWNLOAD_REPO || github.repository }}
+        run: |
+          python3 .github/ci/deliver-release.py apk "$RUNNER_TEMP/candidate" --execute \
+            --version "$VERSION_NAME" --revision "$APPROVED_REVISION" --manifest-sha256 "$MANIFEST_SHA256"
+      - *store-evidence

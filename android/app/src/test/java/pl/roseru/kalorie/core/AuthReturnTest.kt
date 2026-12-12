@@ -11,11 +11,14 @@ class AuthReturnTest {
 
     @Test
     fun eachInstallationAcceptsOnlyItsOwnCallback() {
-        for ((installed, other) in listOf(original to play, play to original)) {
+        val applications = listOf(original, play, "$original.qa", "$play.qa")
+        for (installed in applications) {
             val callback = AuthReturn.redirect(installed) + query
             validateAuthCallback(callback, installed, issuer)
-            assertThrows(IllegalArgumentException::class.java) {
-                validateAuthCallback(callback, other, issuer)
+            for (other in applications - installed) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    validateAuthCallback(callback, other, issuer)
+                }
             }
         }
     }

@@ -5,8 +5,6 @@ umask 077
 work="$(mktemp -d "$RUNNER_TEMP/calorie-play-qa.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 
-export ORG_GRADLE_PROJECT_CALORIE_API_BASE_URL=https://127-0-0-1.sslip.io/api/v1
-export ORG_GRADLE_PROJECT_CALORIE_OIDC_ISSUER=https://127-0-0-1.sslip.io/realms/kalorie
 export ORG_GRADLE_PROJECT_CALORIE_VERSION_CODE=60
 export ORG_GRADLE_PROJECT_CALORIE_VERSION_NAME=1.0.0
 export CALORIE_UPLOAD_STORE_FILE="$work/qa.p12"
@@ -19,9 +17,9 @@ keytool -genkeypair -storetype PKCS12 -keyalg RSA -keysize 2048 -validity 2 \
   -dname 'CN=Racje i Kalorie CI Test' -alias "$CALORIE_UPLOAD_KEY_ALIAS" \
   -keystore "$CALORIE_UPLOAD_STORE_FILE" -storepass:env CALORIE_UPLOAD_STORE_PASSWORD \
   -keypass:env CALORIE_UPLOAD_KEY_PASSWORD
-bash ../.github/ci/android-gradle.sh :app:bundleRelease
+bash ../.github/ci/android-gradle.sh :app:bundleQaRelease
 
-bundle=app/build/outputs/bundle/release/app-release.aab
+bundle=app/build/outputs/bundle/qaRelease/app-qaRelease.aab
 jarsigner -J-Duser.language=en -verify "$bundle" > "$work/jarsigner.log"
 grep -Fxq 'jar verified.' "$work/jarsigner.log"
 expected="$(keytool -J-Duser.language=en -list -v -alias "$CALORIE_UPLOAD_KEY_ALIAS" \
@@ -32,12 +30,9 @@ actual="$(keytool -J-Duser.language=en -printcert -jarfile "$bundle" |
 [[ "$expected" =~ ^[[:xdigit:]]{64}$ && "$actual" == "$expected" ]]
 
 bundletool="$work/bundletool.jar"
-curl --fail --silent --show-error --location --retry 3 --max-time 120 \
-  --output "$bundletool" \
-  https://github.com/google/bundletool/releases/download/1.17.2/bundletool-all-1.17.2.jar
-printf '%s  %s\n' 2d4ad908faea64047c1cc9cb747e6aa667c6ab192e09607bd16b67246a8cd6ae "$bundletool" \
-  | sha256sum --check
-java -jar "$bundletool" validate --bundle="$bundle"
-java -jar "$bundletool" dump manifest --bundle="$bundle" \
-  | python3 -c 'import sys, xml.etree.ElementTree as ET; assert ET.parse(sys.stdin).getroot().get("package") == "pl.roseru.kalorie.play"'
-echo 'QA bundle verified with the temporary signing key and package pl.roseru.kalorie.play.'
+bash ../.github/ci/setup-bundletool.sh "$bundletool"
+python3 ../.github/ci/verify-android-artifact.py "$bundle" \
+  --mode qa --application-id pl.roseru.kalorie.play.qa --version-code 60 --version-name 1.0.0 \
+  --api-base-url https://calorie-qa.invalid/api/v1 --oidc-issuer https://calorie-qa.invalid/realms/kalorie \
+  --bundletool "$bundletool"
+echo 'QA bundle verified with the temporary signing key and package pl.roseru.kalorie.play.qa.'

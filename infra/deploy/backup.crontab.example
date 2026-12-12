@@ -1,0 +1,5 @@
+# Merge into the deployment user's crontab on a UTC host.
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+10 2,14 * * * /bin/bash "$HOME/calorie/ops/backup-job.sh" backup "$HOME/calorie/state/backup.env" 2>&1 | logger -t calorie-backup
+35 * * * * /bin/bash "$HOME/calorie/ops/backup-job.sh" check "$HOME/calorie/state/backup.env" 2>&1 | logger -t calorie-backup-check
